@@ -1,0 +1,9 @@
+Mirai upscaler models: mirai-tiny.vnm, mirai-silly-kasane.vnm
+
+Converted with tools/convert_mirai.py from the Magpie effect files
+Mirai-tiny.hlsl and Mirai-silly-kasane.hlsl (exported by
+hnet/models/upscaler/magpie.py), which the author shared directly.
+
+The models are not published by their author and carry no licence. They are
+included in kwin-neural-upscaler with the author's permission. This notice
+will be replaced by the models' licence if the author publishes them.

@@ -1,0 +1,19 @@
+{
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "kwin-neural-upscaler contributors"
+            }
+        ],
+        "Category": "Accessibility",
+        "Description": "Real-time CNN upscaling of windows and games",
+        "EnabledByDefault": false,
+        "Id": "kwin_neural_upscaler",
+        "License": "GPL-2.0-or-later",
+        "Name": "KWin Neural Upscaler",
+        "Version": "0.1.0"
+    },
+    "org.kde.kwin.effect": {
+        "enabledByDefaultMethod": false
+    }
+}

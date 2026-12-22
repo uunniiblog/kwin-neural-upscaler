@@ -1,0 +1,5 @@
+numpy>=1.26
+onnx>=1.15
+# optional, only for --check against the reference implementation
+# onnxruntime
+# pillow

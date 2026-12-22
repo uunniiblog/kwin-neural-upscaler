@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=KWin Neural Upscaler Settings
+GenericName=Game upscaler settings
+Comment=Settings, shortcuts and upscaled windows of the KWin Neural Upscaler effect
+Exec=kwin-neural-upscaler-settings
+Icon=zoom-in
+Categories=Qt;KDE;Settings;Game;
+Keywords=upscale;upscaler;game;scaling;

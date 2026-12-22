@@ -1,0 +1,20 @@
+nene2x models (nene2x-*.vnm)
+
+Source:   https://github.com/Oomfievroomfie/nene2x
+Revision: 01f99ec8c88b31ff51b719ba27911f4993ceffa4 (2026-08-21)
+Files:    pretrained/nene2x_<size>_*.safetensors, converted to .vnm with
+          tools/convert_nene2x.py (regenerate: tools/fetch-models.sh --only nene2x)
+
+License, as stated in the readme.md of that revision:
+
+    All code and model data in this repo is licensed under your choice of:
+
+    - Creative Commons Zero, any version
+    - BSD-0
+    - Unlicense
+
+kwin-neural-upscaler redistributes the converted model data under CC0 1.0
+(https://creativecommons.org/publicdomain/zero/1.0/). The same data is also
+available under 0BSD (https://opensource.org/license/0bsd) and the Unlicense
+(https://unlicense.org/). None of them require this notice; it is kept to
+credit the author and to record where the files come from.
