@@ -38,18 +38,8 @@ mapped back to the game's coordinates.
 
 - **Models**: ArtCNN C4F16/C4F32 (light) and R8F64 (heavy), CuNNy
   (veryfast … 8x32) and nene2x (pico … mega). Compact (SRVGG) models such as
-  Ani4K v2, AniScale 2 and AniSD can be downloaded with one command. 
-  Models are applied in 2x stages, and a final filter
-  (Lanczos by default) resamples to the exact target size.
-- **Only what changes is upscaled.** Clients often report the whole window as
-  damaged on every frame (Wine's Wayland driver does). The effect compares
-  frames on the GPU in 16x16 tiles, so a typewriter text box only costs the
-  few tiles under the new letters.
-- **Heavy models stay interactive.** When a full frame would take longer than
-  the budget (8 ms), a light preview model is shown at once. The heavy model
-  then refines the image in strips once the frame has settled. Changed
-  regions are composited, so only the area that is still waiting shows the
-  preview.
+  Ani4K v2, AniScale 2 and AniSD can be downloaded. 
+  Models are applied in 2x stages, and a final filter resamples to the exact target size.
 - **Presentation modes**:
   - `fullscreen`: the game is shown fitted and centred on its output, with
     black bars, even if the game itself runs in a window. An overlay keeps
@@ -76,6 +66,15 @@ mapped back to the game's coordinates.
 
   The effect detects both cases and then presents the recovered frame upscaled with 
   the neural network. So you can use it over fullscreened old games.
+- **Only what changes is upscaled.** Clients often report the whole window as
+  damaged on every frame (Wine's Wayland driver does). The effect compares
+  frames on the GPU in 16x16 tiles, so a typewriter text box only costs the
+  few tiles under the new letters.
+- **Heavy models stay interactive.** When a full frame would take longer than
+  the budget (8 ms), a light preview model is shown at once. The heavy model
+  then refines the image in strips once the frame has settled. Changed
+  regions are composited, so only the area that is still waiting shows the
+  preview.
 - **Input remapping**: pointer motion, buttons and scroll on the upscaled
   image go to the game at the matching native position. The game stays the
   active window, so it keeps the keyboard focus.
@@ -84,17 +83,6 @@ mapped back to the game's coordinates.
 - **Saved windows**: Save any window with a preconfigured profile, mode, crop
   and resolution every time it opens, and can be upscaled at once.
 - Shortcuts: Change between models, presentation mode, etc on the fly:
-
-| shortcut | action |
-|---|---|
-| Meta+Shift+U | upscale the active window / stop |
-| Meta+Shift+M | next model (this window, this session) |
-| Meta+Shift+I | next presentation mode (this window, this session) |
-| Meta+Shift+K | next profile (this window, this session) |
-| Meta+Shift+P | screenshot of the upscaled image |
-| Meta+Shift+O | show or hide the on-screen stats |
-
-Can be changed in settings window or in System Settings › Shortcuts › KWin.
 
 ## Requirements
 
@@ -161,7 +149,7 @@ Then log out and back in: the running KWin keeps the old plugin loaded.
 
 **After every KWin update**: rebuild and reinstall the same way, or KWin refuses 
 to load the plugin and the effect disappears from Desktop Effects. 
-If the build fails after a KWin update, start with a clean build directory: `rm -rf build` and repeat step 3.
+If the build fails after a KWin update, start with a clean build directory: `rm -rf build` and repeat step 3. <br>
 kupscale status command should give a warning about this.
 
 ### Uninstall
@@ -212,7 +200,7 @@ kupscale run -M framed -- %command%             # in a resizable window
 kupscale run -P "Bilinear CRT" -- wine Game.exe # Launch with profile
 
 kupscale profiles                 # List profiles
-kupscale profile "Pixel art"      # this window, this session; no name: the next
+kupscale profile "Pixel art"      # focused window or first upscaled; no name: the next
 kupscale profile save             # keep this window's changes in its profile
 kupscale reset                    # undo them
 
