@@ -38,6 +38,9 @@
 #include <QPointer>
 #include <QThreadPool>
 
+#include <dlfcn.h>
+#include <utility>
+
 namespace KWin
 {
 
@@ -317,7 +320,8 @@ NeuralUpscalerEffect::~NeuralUpscalerEffect()
         }
         m_models.releaseGL();
     }
-    m_targets.clear();
+    // emptied before the targets are destroyed, as in detach()
+    std::exchange(m_targets, {}).clear();
     // no game is upscaled any more: remove our rules from the file (KWin
     // may be shutting down: its rule book is left alone)
     syncVrrRules(false);
@@ -762,7 +766,13 @@ void NeuralUpscalerEffect::detach(EffectWindow *w)
             if (effects->makeOpenGLContextCurrent()) {
                 (*it)->releaseGL();
             }
+            // Out of the list first, destroyed after: destroying it restores
+            // the game window and removes its frame, KWin reports the new
+            // stacking order at once, and our handler walks the list (which
+            // has an empty slot in the middle of an erase).
+            std::unique_ptr<Target> removed = std::move(*it);
             m_targets.erase(it);
+            removed.reset();
             syncVrrRules();
             effects->addRepaintFull();
             return;
@@ -782,7 +792,9 @@ void NeuralUpscalerEffect::windowAdded(EffectWindow *w)
         schedulePresentationUpdate();
         return;
     }
-    if (!w->isNormalWindow() && !w->isDialog()) {
+    // KWin's internal windows include our overlay, which is created while
+    // the list of targets is walked: nothing may be attached then
+    if (w->internalWindow() || (!w->isNormalWindow() && !w->isDialog())) {
         return;
     }
     bool autoEnable = false;
@@ -1716,9 +1728,19 @@ QStringList NeuralUpscalerEffect::ListModels()
     return m_models.names();
 }
 
+// The file this code was loaded from: each build is installed under its own
+// path, so it tells whether a newer one is installed (kupscale restart).
+static QString loadedFrom()
+{
+    static const char here = 0;
+    Dl_info info;
+    return dladdr(&here, &info) && info.dli_fname ? QFile::decodeName(info.dli_fname) : QString();
+}
+
 QString NeuralUpscalerEffect::Status()
 {
     QJsonObject root;
+    root[QStringLiteral("plugin")] = loadedFrom();
     QJsonObject defaults;
     defaults[QStringLiteral("model")] = m_defaults.model;
     defaults[QStringLiteral("previewModel")] = m_defaults.previewModel;

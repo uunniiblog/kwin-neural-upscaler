@@ -2,7 +2,20 @@ find_package(KWin REQUIRED)
 find_package(KF6 6.0 REQUIRED COMPONENTS Config GlobalAccel CoreAddons)
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
+# installed below, not by the macro
+set(KCOREADDONS_INTERNAL_SKIP_PLUGIN_INSTALLATION ON)
 kcoreaddons_add_plugin(kwin_neural_upscaler INSTALL_NAMESPACE "kwin/effects/plugins")
+unset(KCOREADDONS_INTERNAL_SKIP_PLUGIN_INSTALLATION)
+# a folder per build, so that a new one can be loaded without restarting KWin
+set_target_properties(kwin_neural_upscaler PROPERTIES BUILD_WITH_INSTALL_RPATH ON)
+install(CODE "set(KUP_PLUGIN \"$<TARGET_FILE:kwin_neural_upscaler>\")
+set(KUP_BUILDS_DIR \"${KDE_INSTALL_LIBDIR}/kwin-neural-upscaler\")
+set(KUP_PLUGIN_DIR \"${KDE_INSTALL_PLUGINDIR}/kwin/effects/plugins\")")
+install(SCRIPT ${PROJECT_SOURCE_DIR}/cmake/InstallPlugin.cmake)
+# GCC marks inline variables "unique": glibc then shares them between the old
+# and the new build in memory, and the new one would run with old values
+include(CheckCXXCompilerFlag)
+check_cxx_compiler_flag(-fno-gnu-unique KUP_HAS_NO_GNU_UNIQUE)
 target_sources(kwin_neural_upscaler PRIVATE
     main.cpp
     neuralupscaler.cpp
@@ -31,3 +44,6 @@ target_link_libraries(kwin_neural_upscaler PRIVATE
     Qt6::Gui
     Qt6::Widgets
 )
+if(KUP_HAS_NO_GNU_UNIQUE)
+    target_compile_options(kwin_neural_upscaler PRIVATE -fno-gnu-unique)
+endif()

@@ -66,22 +66,13 @@ mapped back to the game's coordinates.
 
   The effect detects both cases and then presents the recovered frame upscaled with 
   the neural network. So you can use it over fullscreened old games.
-- **Only what changes is upscaled.** Clients often report the whole window as
-  damaged on every frame (Wine's Wayland driver does). The effect compares
-  frames on the GPU in 16x16 tiles, so a typewriter text box only costs the
-  few tiles under the new letters.
-- **Heavy models stay interactive.** When a full frame would take longer than
-  the budget (8 ms), a light preview model is shown at once. The heavy model
-  then refines the image in strips once the frame has settled. Changed
-  regions are composited, so only the area that is still waiting shows the
-  preview.
-- **Input remapping**: pointer motion, buttons and scroll on the upscaled
-  image go to the game at the matching native position. The game stays the
-  active window, so it keeps the keyboard focus.
+- **Performance Improvements** Use 16x16 tiles to only upscale changed frames accurately.
+  Use a temporary lighter preview model if a frame takes longer than 8ms.
+
 - **Profiles**: Model and filtering settings saved by profile to switch
     between settings.
 - **Saved windows**: Save any window with a preconfigured profile, mode, crop
-  and resolution every time it opens, and can be upscaled at once.
+  and resolution every time it opens, and can be upscaled instantly.
 - Shortcuts: Change between models, presentation mode, etc on the fly:
 
 ## Requirements
@@ -128,12 +119,10 @@ KWin update, or KWin will refuse to load it.
    sudo cmake --install build
    ```
 
-4. Log out and log back in. KWin loads effect plugins when the session
-   starts, and a Wayland session cannot restart KWin on its own.
+4. Enable the effect: System Settings › Window Management › Desktop Effects › "KWin Neural Upscaler",
+   or run `kupscale settings` and click "Enable Now". No need to log out unless kwin was updated since you started the session.
 
-5. Enable the effect: System Settings › Window Management › Desktop Effects › "KWin Neural Upscaler"
-
-6. Try it: focus a window and press Meta+Shift+U. 
+5. Try it: focus a window and press Meta+Shift+U. 
    `kupscale settings` opens the settings window.
 
 ### Updating
@@ -143,11 +132,14 @@ cd kwin-neural-upscaler
 git pull
 cmake --build build
 sudo cmake --install build
+kupscale restart
 ```
 
-Then log out and back in: the running KWin keeps the old plugin loaded.
+`kupscale restart` loads the new build into the running session: games stay
+open, and upscaled windows are upscaled again with the same settings.
 
-**After every KWin update**: rebuild and reinstall the same way, or KWin refuses 
+**After every KWin update**: rebuild and reinstall the same way, then log out
+and back in (`kupscale restart` is not enough here), or KWin refuses 
 to load the plugin and the effect disappears from Desktop Effects. 
 If the build fails after a KWin update, start with a clean build directory: `rm -rf build` and repeat step 3. <br>
 kupscale status command should give a warning about this.
@@ -158,6 +150,7 @@ Disable the effect, then remove the installed files listed by the install:
 
 ```sh
 sudo xargs rm -v < build/install_manifest.txt
+sudo rm -r /usr/lib/kwin-neural-upscaler
 ```
 
 ### Other distributions

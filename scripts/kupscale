@@ -216,6 +216,10 @@ INFORMATION AND TROUBLESHOOTING
                              the game as it was captured.
       Example: kupscale dump ~/Pictures/upscaled.png
   reload                     Reread the settings file and the models.
+  restart                    Load the effect again, to use a new build after
+                             installing it: no need to log out or close
+                             games. Upscaled windows are upscaled again with
+                             the same settings.
   debug on|off               Write details about what is drawn to the system
                              log; read it with:
                                journalctl --user -f | grep neural-upscaler
@@ -336,8 +340,9 @@ README, \"Build and install\"), then log out and back in."
         echo "Compositor, and the graphics driver." >&2
         return
     fi
-    echo "kupscale: the effect is turned on but not loaded. If you installed it after logging in," >&2
-    echo "log out and back in. Otherwise KWin's log says why:" >&2
+    echo "kupscale: the effect is turned on but not loaded. If you just installed it, load it with:" >&2
+    echo "    kupscale restart" >&2
+    echo "Otherwise KWin's log says why:" >&2
     echo "    journalctl --user -b | grep -i neural" >&2
 }
 
@@ -351,6 +356,86 @@ warn_kwin_update() {
     if [ -n "$built" ] && [ -n "$installed" ] && [ "$built" != "$installed" ]; then
         echo "kupscale: KWin was updated to $installed, but the effect was built for $built: rebuild and" >&2
         echo "reinstall it before you log out, or it will not load in the next session." >&2
+    fi
+}
+
+# the plugin file the running effect was loaded from ("" for old versions)
+running_plugin() {
+    call Status | python3 -c 'import json, sys; print(json.load(sys.stdin).get("plugin", ""))'
+}
+
+warn_new_build() {
+    local file loaded
+    file=$(plugin_file) || return 0
+    loaded=$(running_plugin)
+    if [ -n "$loaded" ] && [ "$loaded" != "$(readlink -f "$file")" ]; then
+        echo "kupscale: another build of the effect is installed than the one running: kupscale restart" >&2
+    fi
+}
+
+effect_loaded() {
+    [ "$(raw_call_kwin /Effects org.kde.kwin.Effects.isEffectLoaded kwin_neural_upscaler 2>/dev/null)" = true ]
+}
+
+restart_effect() {
+    local file built running windows="" id options json failed=0 count=0 loaded
+    raw_call_kwin /KWin org.freedesktop.DBus.Peer.Ping >/dev/null 2>&1 || { explain_missing; return 1; }
+    file=$(plugin_file) || { explain_missing; return 1; }
+    built=$(built_for "$file")
+    running=$(running_kwin)
+    if [ -n "$built" ] && [ -n "$running" ] && [ "$built" != "$running" ]; then
+        # nothing is unloaded: what runs now keeps running
+        echo "kupscale: the installed effect was built for KWin $built, but KWin $running is running." >&2
+        if [ "$built" = "$(installed_kwin)" ]; then
+            echo "Log out and back in to use both new versions." >&2
+        else
+            echo "Rebuild and reinstall it (README, \"Updating\")." >&2
+        fi
+        return 1
+    fi
+    if effect_loaded; then
+        # one line per upscaled window: id, options for Attach, the same as JSON
+        windows=$(call Status | python3 -c '
+import json, sys
+for t in json.load(sys.stdin)["targets"]:
+    s = t["session"]
+    plain = all(";" not in v for v in s.values())
+    print(t["id"], ";".join(f"{k}={v}" for k, v in s.items()) if plain else "", json.dumps(s), sep="\t")')
+        call DetachAll
+        raw_call_kwin /Effects org.kde.kwin.Effects.unloadEffect kwin_neural_upscaler >/dev/null
+    elif [ "$(kreadconfig6 --file kwinrc --group Plugins --key kwin_neural_upscalerEnabled --default false 2>/dev/null)" = false ]; then
+        explain_missing
+        return 1
+    fi
+    raw_call_kwin /Effects org.kde.kwin.Effects.loadEffect kwin_neural_upscaler >/dev/null || true
+    if ! effect_present; then
+        explain_missing
+        return 1
+    fi
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        # not split by read: it would merge the tabs around empty options
+        id=${line%%$'\t'*}
+        json=${line##*$'\t'}
+        options=${line#*$'\t'}
+        options=${options%$'\t'*}
+        if [ "$(call Attach "$id" "$options")" = true ]; then
+            count=$((count + 1))
+            # also for windows upscaled on their own as the effect loaded
+            [ "$json" = "{}" ] || call SetWindowOptions "$id" "$json" >/dev/null
+        else
+            failed=$((failed + 1))
+        fi
+    done <<<"$windows"
+    loaded=$(running_plugin)
+    if [ -n "$loaded" ] && [ "$loaded" != "$(readlink -f "$file")" ]; then
+        echo "kupscale: KWin still runs another build ($loaded): log out and back in." >&2
+        return 1
+    fi
+    echo "Effect restarted; windows upscaled again: $count"
+    if [ $failed -gt 0 ]; then
+        echo "kupscale: $failed window(s) could not be upscaled again" >&2
+        return 1
     fi
 }
 
@@ -522,9 +607,10 @@ case $cmd in
         ;;
     settings) exec kwin-neural-upscaler-settings "$@" ;;
     models) call ListModels ;;
-    status) warn_kwin_update; call Status ;;
+    status) warn_kwin_update; warn_new_build; call Status ;;
     dump) need dump "${1:-}"; call DumpFrame "$(realpath -m "$1")" ;;
     reload) call Reload ;;
+    restart) restart_effect ;;
     -h | --help | help | '') usage ;;
     -m | --model | -p | --preview | -M | --mode | -s | --source | -w | --scale | -f | --filter)
         # options belong to `run`; for running windows there are commands
