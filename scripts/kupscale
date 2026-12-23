@@ -208,10 +208,11 @@ SCREENSHOTS
 INFORMATION AND TROUBLESHOOTING
   stats on|off|toggle        A box in the corner of the image with the
                              model and passes, the game's resolution, GPU
-                             time per frame, and the game's and the
-                             upscaled frames per second.
+                             time per frame, GPU, VRAM and RAM use, and the
+                             game's and the upscaled frames per second.
   status                     Show details of each upscaled window (size,
-                             model, mode) as JSON.
+                             model, mode) and what upscaling and KWin use
+                             (GPU, VRAM, RAM) as JSON. -1 = unknown.
   dump FILE.png              Save the upscaled image, plus FILE-capture.png,
                              the game as it was captured.
       Example: kupscale dump ~/Pictures/upscaled.png
@@ -362,6 +363,22 @@ warn_kwin_update() {
 # the plugin file the running effect was loaded from ("" for old versions)
 running_plugin() {
     call Status | python3 -c 'import json, sys; print(json.load(sys.stdin).get("plugin", ""))'
+}
+
+# Status, with the GPU usage: that is only measured while someone looks, so
+# this can take a second or two.
+print_status() {
+    local out i
+    out=$(call Status)
+    if grep -q '"ready": false' <<<"$out"; then
+        call MeasureUsage >/dev/null
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            sleep 0.3
+            out=$(call Status)
+            if ! grep -q '"ready": false' <<<"$out"; then break; fi
+        done
+    fi
+    printf '%s\n' "$out"
 }
 
 warn_new_build() {
@@ -607,7 +624,7 @@ case $cmd in
         ;;
     settings) exec kwin-neural-upscaler-settings "$@" ;;
     models) call ListModels ;;
-    status) warn_kwin_update; warn_new_build; call Status ;;
+    status) warn_kwin_update; warn_new_build; print_status ;;
     dump) need dump "${1:-}"; call DumpFrame "$(realpath -m "$1")" ;;
     reload) call Reload ;;
     restart) restart_effect ;;

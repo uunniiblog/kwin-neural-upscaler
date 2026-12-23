@@ -11,6 +11,7 @@
 #include <effect/effectwindow.h>
 #include <input.h>
 #include <opengl/eglcontext.h>
+#include <opengl/egldisplay.h>
 #include <pointer_input.h>
 #include <rules.h>
 #include <window.h>
@@ -233,6 +234,11 @@ NeuralUpscalerEffect::NeuralUpscalerEffect()
     connect(&m_osdTimer, &QTimer::timeout, this, []() {
         effects->hideOnScreenMessage();
     });
+    m_measureTimer.setSingleShot(true);
+    m_measureTimer.setInterval(4000);
+    connect(&m_measureTimer, &QTimer::timeout, this, &NeuralUpscalerEffect::updateUsageTimer);
+    m_usageTimer.setInterval(1000);
+    connect(&m_usageTimer, &QTimer::timeout, this, &NeuralUpscalerEffect::sampleUsage);
     m_presentationTimer.setInterval(0);
     connect(&m_presentationTimer, &QTimer::timeout, this, &NeuralUpscalerEffect::updatePresentation);
 
@@ -381,6 +387,7 @@ void NeuralUpscalerEffect::loadConfig()
     m_extras.screenshotQuality = std::clamp(g.readEntry("ScreenshotQuality", 95), 1, 100);
     m_extras.screenshotOriginal = g.readEntry("ScreenshotOriginal", false);
     m_extras.stats = g.readEntry("Stats", false);
+    updateUsageTimer();
     m_extras.debugLogFile = g.readEntry("DebugLogFile", QString());
     m_extras.debug = g.readEntry("Debug", false);
     m_extras.cycleModels = g.hasKey("CycleModels") ? parseCycleModels(g.readEntry("CycleModels", QStringList())) : defaultCycleModels();
@@ -749,6 +756,7 @@ bool NeuralUpscalerEffect::attach(EffectWindow *w, const QHash<QString, QString>
     target->setSession(overrides);
     target->setProfile(profile);
     m_targets.push_back(std::move(target));
+    updateUsageTimer();
     syncVrrRules();
     kuplog::info("upscaling \"%s\" (%s, pid %d): mode %s, model %s", qPrintable(w->caption()), qPrintable(w->windowClass()), int(w->pid()),
                   qPrintable(modeName(settings.mode)), qPrintable(settings.model));
@@ -773,6 +781,7 @@ void NeuralUpscalerEffect::detach(EffectWindow *w)
             std::unique_ptr<Target> removed = std::move(*it);
             m_targets.erase(it);
             removed.reset();
+            updateUsageTimer();
             syncVrrRules();
             effects->addRepaintFull();
             return;
@@ -962,6 +971,7 @@ bool NeuralUpscalerEffect::paintWindow(const RenderTarget &renderTarget, const R
 void NeuralUpscalerEffect::setStatsShown(bool shown)
 {
     m_extras.stats = shown;
+    updateUsageTimer();
     for (const auto &t : m_targets) {
         t->updateStats();
     }
@@ -1737,6 +1747,72 @@ static QString loadedFrom()
     return dladdr(&here, &info) && info.dli_fname ? QFile::decodeName(info.dli_fname) : QString();
 }
 
+void NeuralUpscalerEffect::updateUsageTimer()
+{
+    const bool wanted = measuringUsage() && !m_targets.empty();
+    if (wanted == m_usageTimer.isActive()) {
+        return;
+    }
+    m_usage.restart();
+    m_usagePeriod.invalidate();
+    for (const auto &t : m_targets) {
+        t->restartUsage();
+    }
+    if (wanted) {
+        m_usageTimer.start();
+        sampleUsage();
+    } else {
+        m_usageTimer.stop();
+    }
+}
+
+void NeuralUpscalerEffect::sampleUsage()
+{
+    const EglContext *context = effects->openglContext();
+    m_usage.sample(context && context->displayObject() ? context->displayObject()->renderNode() : QString());
+    if (m_usagePeriod.isValid()) {
+        const double seconds = m_usagePeriod.nsecsElapsed() / 1e9;
+        for (const auto &t : m_targets) {
+            t->endUsagePeriod(seconds);
+        }
+    }
+    m_usagePeriod.start();
+}
+
+static QString memoryText(qint64 bytes)
+{
+    const double mib = bytes / 1048576.0;
+    return mib >= 1024 ? QStringLiteral("%1 GiB").arg(mib / 1024, 0, 'f', 1) : QStringLiteral("%1 MiB").arg(qRound(mib));
+}
+
+QStringList NeuralUpscalerEffect::usageLines(const Target *target) const
+{
+    QStringList gpu, vram{QStringLiteral("upscaler ") + memoryText(target->vramBytes())}, lines;
+    if (target->gpuPercent() >= 0) {
+        gpu << QStringLiteral("upscaler %1%").arg(qRound(target->gpuPercent()));
+    }
+    if (m_usage.gpuPercent() >= 0) {
+        gpu << QStringLiteral("KWin %1%").arg(qRound(m_usage.gpuPercent()));
+    }
+    if (m_usage.vramBytes() >= 0) {
+        vram << QStringLiteral("KWin ") + memoryText(m_usage.vramBytes());
+    }
+    if (!gpu.isEmpty()) {
+        lines << QStringLiteral("GPU  ") + gpu.join(QStringLiteral(" · "));
+    }
+    lines << QStringLiteral("VRAM ") + vram.join(QStringLiteral(" · "));
+    if (m_usage.ramBytes() >= 0) {
+        lines << QStringLiteral("RAM  KWin ") + memoryText(m_usage.ramBytes());
+    }
+    return lines;
+}
+
+void NeuralUpscalerEffect::MeasureUsage()
+{
+    m_measureTimer.start();
+    updateUsageTimer();
+}
+
 QString NeuralUpscalerEffect::Status()
 {
     QJsonObject root;
@@ -1759,6 +1835,35 @@ QString NeuralUpscalerEffect::Status()
         targets.append(t->status());
     }
     root[QStringLiteral("targets")] = targets;
+    if (!m_targets.empty()) {
+        // all windows together, and KWin as a whole (which includes them); -1 = unknown
+        double gpu = -1;
+        qint64 vram = 0;
+        bool ready = true;
+        QHash<const void *, qint64> nets;
+        for (const auto &t : m_targets) {
+            vram += t->vramBytes(&nets);
+            if (t->gpuPercent() >= 0) {
+                gpu = std::max(gpu, 0.0) + t->gpuPercent();
+            } else if (t->gpuTimersWork()) {
+                ready = false;
+            }
+        }
+        for (const qint64 bytes : std::as_const(nets)) {
+            vram += bytes;
+        }
+        const auto mib = [](qint64 bytes) {
+            return bytes < 0 ? -1.0 : std::round(bytes / 1048576.0);
+        };
+        QJsonObject usage;
+        usage[QStringLiteral("ready")] = ready && m_usageTimer.isActive();
+        usage[QStringLiteral("upscalerGpuPercent")] = std::round(std::min(gpu, 100.0) * 10) / 10;
+        usage[QStringLiteral("upscalerVramMiB")] = mib(vram);
+        usage[QStringLiteral("kwinGpuPercent")] = std::round(m_usage.gpuPercent() * 10) / 10;
+        usage[QStringLiteral("kwinVramMiB")] = mib(m_usage.vramBytes());
+        usage[QStringLiteral("kwinRamMiB")] = mib(m_usage.ramBytes());
+        root[QStringLiteral("usage")] = usage;
+    }
     QJsonArray pending;
     for (const PendingAttach &p : std::as_const(m_pending)) {
         QJsonObject o;

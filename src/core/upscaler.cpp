@@ -602,8 +602,30 @@ void Upscaler::rebuild(const QSize &inSize, const QSize &outSize)
     if (m_deband) {
         m_debanded = createTexture2D(GL_RGBA16F, inSize.width(), inSize.height());
     }
-    m_tmp = createTexture2D(GL_RGBA16F, outSize.width(), cur.height());
+    m_tmpSize = QSize(outSize.width(), cur.height());
+    m_tmp = createTexture2D(GL_RGBA16F, m_tmpSize.width(), m_tmpSize.height());
     m_output = createTexture2D(GL_RGBA8, outSize.width(), outSize.height());
+}
+
+qint64 Upscaler::memoryBytes() const
+{
+    if (!m_output) {
+        return 0;
+    }
+    qint64 sum = textureBytes(4, m_outSize.width(), m_outSize.height()) + textureBytes(8, m_tmpSize.width(), m_tmpSize.height());
+    if (m_debanded) {
+        sum += textureBytes(8, m_inSize.width(), m_inSize.height());
+    }
+    for (const auto &st : m_stages) {
+        for (const auto &state : st->states) {
+            sum += m_net->stateBytes(*state);
+        }
+        if (st->chroma) {
+            sum += textureBytes(8, st->lr.width(), st->lr.height());
+        }
+        sum += textureBytes(8, st->lr.width() * 2, st->lr.height() * 2);
+    }
+    return sum;
 }
 
 // Destination interval [d0, d1) whose filter footprint touches source [s0, s1).

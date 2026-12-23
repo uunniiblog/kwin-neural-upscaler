@@ -46,6 +46,8 @@ public:
     int inputChannels() const { return m_inputChannels; }
     int outputChannels() const;
     int receptiveRadius() const { return m_radius; }
+    qint64 stateBytes(const State &state) const; // GPU memory of the tensors
+    qint64 weightBytes() const { return m_weightBytes; } // ... and of the weights, shared by all states
 
     // Runs the network for `dirty` (lr coordinates). Returns the output rect
     // (hr coordinates) that changed. An invalid state is always fully computed.
@@ -77,6 +79,7 @@ private:
     std::vector<Exec> m_execs;
     int m_inputChannels = 1;
     int m_radius = 0;
+    qint64 m_weightBytes = 0;
 };
 
 } // namespace kup

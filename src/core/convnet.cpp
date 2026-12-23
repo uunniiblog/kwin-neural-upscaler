@@ -371,6 +371,7 @@ bool ConvNet::buildConv(Exec &e, QString *error)
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, e.bias);
     glBufferData(GL_SHADER_STORAGE_BUFFER, GLsizeiptr(b.size() * sizeof(float)), b.data(), GL_STATIC_DRAW);
     glBindBuffer(GL_SHADER_STORAGE_BUFFER, 0);
+    m_weightBytes += qint64((w.size() + b.size()) * sizeof(float));
 
     std::string s = computeHeader();
     s += "layout(binding = 0) uniform highp sampler2DArray u_src;\n"
@@ -448,6 +449,16 @@ std::unique_ptr<ConvNet::State> ConvNet::createState(const QSize &lr) const
         st->textures[name] = createTextureArray(GL_RGBA16F, w, h, t.layers());
     }
     return st;
+}
+
+qint64 ConvNet::stateBytes(const State &state) const
+{
+    qint64 sum = 0;
+    for (const auto &[name, t] : m_tensors) {
+        const int scale = t.hr ? 2 : 1;
+        sum += textureBytes(8, state.lr.width() * scale, state.lr.height() * scale, t.layers());
+    }
+    return sum;
 }
 
 GLuint ConvNet::inputTexture(const State &state) const

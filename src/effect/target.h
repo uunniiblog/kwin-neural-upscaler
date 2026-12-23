@@ -320,6 +320,15 @@ private:
     // on-screen stats (NeuralUpscalerEffect::statsShown())
 public:
     void updateStats();
+    // Ends a period of the GPU usage and starts the next one. The effect calls it
+    // when it reads KWin's own usage, so that both cover the same time.
+    void endUsagePeriod(double seconds);
+    void restartUsage();
+    double gpuPercent() const { return m_gpuPercent; } // share of the time; -1 = unknown
+    bool gpuTimersWork() const { return m_gpuTimerSupport != 0; }
+    // GPU memory of this window's images. The networks' weights are shared
+    // between windows: added to `nets` (network -> bytes) if given, else counted.
+    qint64 vramBytes(QHash<const void *, qint64> *nets = nullptr) const;
 private:
     QString statsText() const;
     QString vrrState() const;
@@ -341,7 +350,11 @@ private:
     double m_gpuMsSum = 0, m_gpuMsPeak = 0;
     int m_gpuMsCount = 0;
     double m_gpuMs = -1, m_gpuMsMax = 0; // last second
-    QElapsedTimer m_gpuWindow;
+    // the current usage period
+    int m_gpuRuns = 0; // upscales, also those without a free query
+    int m_usageCount = 0; // timed ones
+    double m_usageMs = 0;
+    double m_gpuPercent = -1;
     // frames the game committed (main surface)
     int m_gameFrames = 0;
     QElapsedTimer m_gameWindow;

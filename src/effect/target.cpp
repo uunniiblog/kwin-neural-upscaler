@@ -1030,7 +1030,7 @@ void Target::update()
     collectGpuTimes();
     GpuQuery *gpu = nullptr;
     const auto startGpuTimer = [&]() {
-        if (gpu || !m_effect->statsShown()) {
+        if (gpu || !m_effect->measuringUsage()) {
             return;
         }
         if (m_gpuTimerSupport < 0) {
@@ -1040,6 +1040,7 @@ void Target::update()
                 kuplog::info("no GPU timer queries: the stats show CPU time");
             }
         }
+        ++m_gpuRuns;
         GpuQuery &q = m_gpuQueries[m_gpuQueryNext];
         if (!m_gpuTimerSupport || q.pending) {
             return; // results still outstanding: skip this frame
@@ -2054,7 +2055,64 @@ void Target::collectGpuTimes()
         m_gpuMsSum += ms;
         m_gpuMsPeak = std::max(m_gpuMsPeak, ms);
         ++m_gpuMsCount;
+        m_usageMs += ms;
+        ++m_usageCount;
     }
+}
+
+qint64 Target::vramBytes(QHash<const void *, qint64> *nets) const
+{
+    qint64 sum = 0;
+    const auto add = [&sum](const QSize &size) {
+        sum += kup::textureBytes(4, size.width(), size.height());
+    };
+    if (m_captureTexture) {
+        add(m_captureTexture->size());
+    }
+    if (m_sourceTexture) {
+        add(m_sourceTextureSize);
+    }
+    if (m_previous) {
+        add(m_previousSize);
+    }
+    if (m_statsTexture) {
+        add(m_statsTexture->size());
+    }
+    QHash<const void *, qint64> own;
+    for (const auto &[upscaler, model] : {std::pair(m_primary.get(), m_primaryModel.get()), std::pair(m_preview.get(), m_previewModel.get())}) {
+        if (upscaler) {
+            sum += upscaler->memoryBytes();
+        }
+        if (model && model->net) {
+            own.insert(model->net.get(), model->net->weightBytes());
+        }
+    }
+    if (nets) {
+        nets->insert(own);
+    } else {
+        for (const qint64 bytes : std::as_const(own)) {
+            sum += bytes;
+        }
+    }
+    return sum;
+}
+
+void Target::restartUsage()
+{
+    m_gpuRuns = m_usageCount = 0;
+    m_usageMs = 0;
+    m_gpuPercent = -1;
+}
+
+void Target::endUsagePeriod(double seconds)
+{
+    if (m_gpuTimerSupport != 0 && seconds > 0) {
+        // upscales that found no free query took as long as the timed ones
+        const double ms = m_usageCount ? m_usageMs / m_usageCount * std::max(m_gpuRuns, m_usageCount) : 0;
+        m_gpuPercent = std::min(100.0, ms / (seconds * 1000) * 100);
+    }
+    m_gpuRuns = m_usageCount = 0;
+    m_usageMs = 0;
 }
 
 void Target::updateStats()
@@ -2191,6 +2249,7 @@ QString Target::statsText() const
     } else {
         lines << QStringLiteral("GPU measuring…");
     }
+    lines << m_effect->usageLines(this);
     QString fps = QStringLiteral("Game %1 fps · upscaled %2 fps").arg(qRound(m_gameFps)).arg(qRound(m_measuredFps));
     if (m_settings.maxFps > 0) {
         fps += QStringLiteral(" (limit %1)").arg(m_settings.maxFps);
@@ -2294,6 +2353,8 @@ QJsonObject Target::status() const
     o[QStringLiteral("upscaledFps")] = std::round(m_measuredFps * 10) / 10;
     o[QStringLiteral("gameFps")] = std::round(m_gameFps * 10) / 10;
     o[QStringLiteral("gpuMs")] = m_gpuMs;
+    o[QStringLiteral("gpuPercent")] = std::round(m_gpuPercent * 10) / 10;
+    o[QStringLiteral("vramMiB")] = std::round(vramBytes() / 1048576.0);
     o[QStringLiteral("adaptiveSync")] = vrrState();
     // what KWin's window rules make of the game (Window::wantsAdaptiveSync())
     o[QStringLiteral("gameWantsAdaptiveSync")] = m_window->window() && m_window->window()->wantsAdaptiveSync();

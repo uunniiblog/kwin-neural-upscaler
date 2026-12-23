@@ -26,6 +26,7 @@ target_sources(kwin_neural_upscaler PRIVATE
     modelregistry.cpp
     log.cpp
     screenshot.cpp
+    usage.cpp
 )
 # Rebuild the embedded plugin metadata (name, description) when it changes:
 # automoc knows neither KWin's factory macro nor the file name inside it.

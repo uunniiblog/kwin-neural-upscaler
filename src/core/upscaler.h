@@ -117,6 +117,8 @@ public:
     QSize outputSize() const { return m_outSize; }
     int stageCount() const { return int(m_stages.size()); }
     void invalidate() { m_valid = false; }
+    // GPU memory of all the images (not the network's weights)
+    qint64 memoryBytes() const;
     const UpscalerConfig &config() const { return m_config; }
 
 private:
@@ -146,6 +148,7 @@ private:
     GLuint m_debanded = 0; // RGBA16F, input size
     std::vector<std::unique_ptr<Stage>> m_stages;
     GLuint m_tmp = 0; // horizontal resample result
+    QSize m_tmpSize;
     GLuint m_output = 0;
     QSize m_inSize, m_outSize;
     bool m_inFlip = false, m_outFlip = false;

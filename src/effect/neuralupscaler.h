@@ -5,11 +5,13 @@
 #include "modelregistry.h"
 #include "profilekeys.h"
 #include "settings.h"
+#include "usage.h"
 
 #include <effect/effect.h>
 
 #include <KSharedConfig>
 
+#include <QElapsedTimer>
 #include <QHash>
 #include <QKeySequence>
 #include <QMap>
@@ -153,6 +155,9 @@ public Q_SLOTS:
     Q_SCRIPTABLE QString SavePatterns(const QString &window);
     Q_SCRIPTABLE QStringList ListModels();
     Q_SCRIPTABLE QString Status();
+    // Measures the GPU usage in Status() for the next seconds, as the on-screen
+    // stats do while shown. "usage" > "ready" in Status() tells when it is known.
+    Q_SCRIPTABLE void MeasureUsage();
     // Saves the current output (and capture) of the active target as PNG.
     // Returns an empty string on success, otherwise the error.
     Q_SCRIPTABLE QString DumpFrame(const QString &path);
@@ -239,6 +244,9 @@ private:
     std::unique_ptr<InputRouter> m_router;
 public:
     bool statsShown() const { return m_extras.stats; }
+    bool measuringUsage() const { return m_extras.stats || m_measureTimer.isActive(); }
+    // The GPU, VRAM and RAM lines of the on-screen stats
+    QStringList usageLines(const Target *target) const;
     // Window rules forcing adaptive sync for the upscaled games that want it
     // (TargetSettings::adaptiveSync); written to kwinrulesrc, removed again
     // when they are no longer upscaled.
@@ -268,6 +276,13 @@ private:
     QMap<QString, Shortcut> m_shortcuts;
     QTimer m_presentationTimer;
     QTimer m_osdTimer;
+    // KWin's own usage, sampled each second while someone looks
+    void updateUsageTimer();
+    void sampleUsage();
+    kup::ProcessUsage m_usage;
+    QTimer m_usageTimer;
+    QElapsedTimer m_usagePeriod;
+    QTimer m_measureTimer; // runs after MeasureUsage()
 };
 
 } // namespace KWin

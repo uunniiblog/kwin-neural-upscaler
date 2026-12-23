@@ -21,6 +21,12 @@ GLuint compileCompute(const std::string &source, QString *error);
 GLuint createTexture2D(GLenum internalFormat, int w, int h);
 GLuint createTextureArray(GLenum internalFormat, int w, int h, int layers);
 
+// What a texture of these functions takes, without the driver's padding.
+inline qint64 textureBytes(int bytesPerPixel, int w, int h, int layers = 1)
+{
+    return qint64(bytesPerPixel) * w * h * layers;
+}
+
 inline int divUp(int a, int b)
 {
     return (a + b - 1) / b;
