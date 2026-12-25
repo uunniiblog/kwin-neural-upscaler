@@ -77,6 +77,14 @@ Target::Target(NeuralUpscalerEffect *effect, EffectWindow *window, const TargetS
     connect(window, &EffectWindow::windowFrameGeometryChanged, this, [this]() {
         markFullDamage("window geometry");
     });
+    // after the event at hand: windows are not moved while KWin paints or
+    // is still busy with the change
+    m_dialogTimer.setSingleShot(true);
+    m_dialogTimer.setInterval(0);
+    connect(&m_dialogTimer, &QTimer::timeout, this, &Target::placeDialogs);
+    if (isGroupActive()) {
+        m_lastActive = effects->activeWindow()->window();
+    }
     updateLayout();
     markFullDamage("attached");
 }
@@ -163,7 +171,9 @@ bool Target::isMember(Window *w) const
     if (w == m_window->window()) {
         return true;
     }
-    if (w->isDeleted() || w->isInternal() || !w->surface() || m_pid <= 0) {
+    // No check for a surface: X11 windows get theirs only after they were
+    // added and activated, and count from the start.
+    if (w->isDeleted() || w->isInternal() || m_pid <= 0) {
         return false;
     }
     if (w->isDesktop() || w->isDock() || w->isOnScreenDisplay()) {
@@ -184,6 +194,157 @@ bool Target::isMember(Window *w) const
 bool Target::isGroupActive() const
 {
     return isMember(effects->activeWindow());
+}
+
+// ---------------------------------------------------------------- dialogs
+
+// Message boxes, settings and the like are windows of their own. Where they
+// appear depends on the driver: Wine's X11 driver centers them on the screen,
+// with its Wayland driver KWin picks the place. Only what lies over the game's
+// real window can be part of the upscaled image, so they are moved there;
+// they are then upscaled and get their input like the rest of the picture.
+bool Target::isDialog(EffectWindow *w) const
+{
+    if (w == m_window || !isMember(w)) {
+        return false;
+    }
+    Window *win = w->window();
+    // menus and tooltips are placed by the game, at the right spot already
+    if (!win->isClient() || win->isUnmanaged() || win->isPopupWindow() || win->hasPopupGrab() || win->isTooltip() || win->isFullScreen()) {
+        return false;
+    }
+    // engines such as KiriKiri keep an invisible 1x1 window
+    if (w->width() < 16 || w->height() < 16) {
+        return false;
+    }
+    // a program with several main windows (not Wine) keeps them apart
+    return win->isDialog() || win->isModal() || win->transientFor() || isWineWindow();
+}
+
+QList<EffectWindow *> Target::dialogs() const
+{
+    QList<EffectWindow *> list;
+    const auto stack = effects->stackingOrder();
+    for (EffectWindow *w : stack) {
+        if (isDialog(w) && !w->isMinimized() && w->isOnCurrentDesktop() && !w->isHidden()) {
+            list.append(w);
+        }
+    }
+    return list;
+}
+
+bool Target::dialogFits(EffectWindow *w) const
+{
+    const QSizeF size = w->frameGeometry().size();
+    return size.width() <= m_layout.content.width() && size.height() <= m_layout.content.height();
+}
+
+bool Target::inImage(EffectWindow *w) const
+{
+    if (w == m_window) {
+        return true;
+    }
+    // a dialog larger than the game would be cut off: KWin draws it
+    return isMember(w) && w->frameGeometry().intersects(m_layout.capture) && (!isDialog(w) || dialogFits(w));
+}
+
+QPointF Target::clampToContent(const RectF &g) const
+{
+    const RectF c = m_layout.content;
+    // whole pixels, but never outside: `content` may start on a fraction
+    const auto fit = [](double v, double lo, double hi) {
+        v = std::round(v);
+        return v < lo ? std::ceil(lo) : v > hi ? std::max(lo, std::floor(hi)) : v;
+    };
+    return QPointF(fit(g.x(), c.left(), c.right() - g.width()), fit(g.y(), c.top(), c.bottom() - g.height()));
+}
+
+void Target::placeDialogs()
+{
+    if (!m_layout.valid || m_mode == PresentMode::Surface || m_window->isDeleted()) {
+        return;
+    }
+    const RectF content = m_layout.content;
+    const auto list = dialogs();
+    for (EffectWindow *w : list) {
+        Window *win = w->window();
+        if (!m_dialogs.contains(w)) {
+            m_dialogs.insert(w, Dialog());
+            connect(w, &EffectWindow::windowFrameGeometryChanged, this, [this]() {
+                m_dialogTimer.start();
+            });
+            connect(win, &Window::interactiveMoveResizeFinished, this, [this]() {
+                m_dialogTimer.start();
+            });
+            connect(w, &QObject::destroyed, this, [this, w]() {
+                m_dialogs.remove(w);
+            });
+        }
+        Dialog &d = m_dialogs[w];
+        const RectF g = win->frameGeometry();
+        if (g.isEmpty() || win->isInteractiveMove() || win->isInteractiveResize()) {
+            continue;
+        }
+        if (!dialogFits(w)) {
+            if (!d.placed) {
+                d.placed = true;
+                raiseLargeDialogs(); // the frame may have come up above it
+            }
+            continue;
+        }
+        RectF want = g;
+        if (!d.placed) {
+            const bool inside = g.left() >= content.left() && g.top() >= content.top() && g.right() <= content.right()
+                && g.bottom() <= content.bottom();
+            if (!inside) {
+                want.moveTopLeft(content.center() - QPointF(g.width() / 2, g.height() / 2));
+            }
+        } else if (d.content != content.topLeft()) {
+            want.moveTopLeft(content.topLeft() + d.offset); // the game moved: follow it
+        }
+        const QPointF tl = clampToContent(want);
+        d.placed = true;
+        d.content = content.topLeft();
+        d.offset = tl - content.topLeft();
+        if (std::abs(tl.x() - g.x()) < 1 && std::abs(tl.y() - g.y()) < 1) {
+            continue;
+        }
+        // a program that insists on another place wins, instead of the two
+        // moving the window back and forth
+        if (!d.window.isValid() || d.window.elapsed() > 1000) {
+            d.window.start();
+            d.moves = 0;
+        }
+        if (++d.moves > 10) {
+            continue;
+        }
+        if (g_kupDebug) {
+            kuplog::info("debug: dialog \"%s\" moved from %.0f,%.0f to %.0f,%.0f, into the image", qPrintable(w->caption()), g.x(), g.y(), tl.x(),
+                         tl.y());
+        }
+        const RectF old = g;
+        win->move(tl);
+        effects->addRepaint(old);
+        markFullDamage("dialog placed");
+    }
+}
+
+void Target::moveDialog(Window *w, const QPointF &topLeft)
+{
+    RectF g = w->frameGeometry();
+    g.moveTopLeft(topLeft);
+    w->move(clampToContent(g));
+    markFullDamage("dialog moved");
+}
+
+void Target::raiseLargeDialogs()
+{
+    const auto list = dialogs();
+    for (EffectWindow *w : list) {
+        if (!dialogFits(w)) {
+            workspace()->raiseWindow(w->window());
+        }
+    }
 }
 
 // ---------------------------------------------------------------- layout
@@ -386,7 +547,24 @@ Target::Layout Target::computeLayout() const
         } else {
             size.setHeight(size.width() / ar);
         }
-        const QSize out(std::max(1, int(std::floor(size.width() * s))), std::max(1, int(std::floor(size.height() * s))));
+        QSize out(std::max(1, int(std::floor(size.width() * s))), std::max(1, int(std::floor(size.height() * s))));
+        // With fractional output scales a whole logical size rarely is the
+        // exact multiple of the input: the frame is made slightly larger
+        // (see frameClientSize()). Use the exact size then, to not resample
+        // the whole image for a pixel or two.
+        const QSizeF areaDev = area.size() * s;
+        const double fit = std::min(areaDev.width() / cap.width(), areaDev.height() / cap.height());
+        for (const double k : {m_settings.windowedScale, std::floor(fit + 1e-6)}) {
+            if (k <= 0) {
+                continue;
+            }
+            const QSize exact(std::lround(cap.width() * k), std::lround(cap.height() * k));
+            const double dx = areaDev.width() - exact.width(), dy = areaDev.height() - exact.height();
+            if (!exact.isEmpty() && std::min(dx, dy) > -0.01 && std::min(dx, dy) < s + 1) {
+                out = exact;
+                break;
+            }
+        }
         const QSizeF dsize(out.width() / s, out.height() / s);
         QPointF tl = area.center() - QPointF(dsize.width() / 2, dsize.height() / 2);
         tl = QPointF(std::round(tl.x() * s) / s, std::round(tl.y() * s) / s);
@@ -427,6 +605,7 @@ void Target::updateLayout()
     m_layout = l;
     m_mode = l.mode;
     m_dst = l.dst;
+    m_dialogTimer.start();
     if (m_frame && l.valid && !oldInput.isEmpty() && l.inputSize != oldInput) {
         QMetaObject::invokeMethod(this, &Target::refitFrame, Qt::QueuedConnection);
     }
@@ -446,6 +625,7 @@ void Target::updateLayout()
 void Target::updatePresentation()
 {
     updateFrame();
+    m_dialogTimer.start(); // a window was added, activated...
     const bool want = m_layout.valid && m_mode == PresentMode::Fullscreen && isGroupActive() && !m_window->isMinimized()
         && m_window->isOnCurrentDesktop();
     if (!want) {
@@ -489,18 +669,18 @@ QList<EffectWindow *> Target::captureWindows() const
     if (m_mode == PresentMode::Surface) {
         return {m_window};
     }
-    QList<EffectWindow *> list;
+    // The game first: a dialog must not get lost behind it when a click
+    // raises the game (KWin only keeps those above that name their parent).
+    QList<EffectWindow *> list{m_window}, above;
     const auto stack = effects->stackingOrder();
     for (EffectWindow *w : stack) {
-        if (w != m_window) {
-            if (!isMember(w) || w->isMinimized() || !w->isOnCurrentDesktop() || w->isHidden()
-                || !w->window()->readyForPainting() || !w->frameGeometry().intersects(m_layout.capture)) {
-                continue;
-            }
+        if (w == m_window || w->isMinimized() || !w->isOnCurrentDesktop() || w->isHidden() || !inImage(w) || !w->window()->surface()
+            || !w->window()->readyForPainting()) {
+            continue;
         }
-        list.append(w);
+        above.append(w);
     }
-    return list;
+    return list + above;
 }
 
 // ---------------------------------------------------------------- frame rate
@@ -1267,7 +1447,7 @@ void Target::prePaintWindow(EffectWindow *w, int &mask)
         if (!m_layout.valid || !frameWindow()) {
             break;
         }
-        if (w == m_window || (isMember(w) && w->frameGeometry().intersects(m_layout.capture))) {
+        if (inImage(w)) {
             mask |= Effect::PAINT_WINDOW_TRANSLUCENT; // not painted, must not occlude
         }
         break;
@@ -1332,8 +1512,8 @@ bool Target::paintWindow(const RenderTarget &renderTarget, const RenderViewport 
             paintTexture(renderTarget, viewport, deviceRegion, true);
             return true;
         }
-        if (isMember(w) && w->frameGeometry().intersects(m_layout.capture)) {
-            return true; // part of the image
+        if (inImage(w)) {
+            return true;
         }
         return hiddenByFullscreen(w);
     }
@@ -1342,10 +1522,7 @@ bool Target::paintWindow(const RenderTarget &renderTarget, const RenderViewport 
             paintTexture(renderTarget, viewport, deviceRegion, false);
             return true;
         }
-        if (isMember(w) && w->frameGeometry().intersects(m_layout.capture)) {
-            return true;
-        }
-        return false;
+        return inImage(w);
     case PresentMode::Framed: {
         EffectWindow *fw = frameWindow();
         if (!fw) {
@@ -1364,13 +1541,8 @@ bool Target::paintWindow(const RenderTarget &renderTarget, const RenderViewport 
             paintTexture(renderTarget, viewport, deviceRegion, false);
             return true;
         }
-        if (w == m_window) {
-            return true; // hidden under the frame
-        }
-        if (isMember(w) && w->frameGeometry().intersects(m_layout.capture)) {
-            return true; // part of the image
-        }
-        return false;
+        // hidden under the frame, or part of the image
+        return inImage(w);
     }
     }
     return false;
@@ -1431,8 +1603,13 @@ QSize Target::frameClientSize(LogicalOutput *out) const
     }
     k = std::min(k, std::min(areaDev.width() / cap.width(), areaDev.height() / cap.height()));
     const QSizeF minSize = game->frameGeometry().size();
-    return QSize(std::max(std::ceil(minSize.width()), std::round(cap.width() * k / s)),
-                 std::max(std::ceil(minSize.height()), std::round(cap.height() * k / s)));
+    // rounded up, so that the exact size in device pixels always fits
+    // (computeLayout() leaves out the excess)
+    const auto logical = [s](double device) {
+        return std::ceil(std::round(device) / s - 1e-6);
+    };
+    return QSize(std::max(std::ceil(minSize.width()), logical(cap.width() * k)),
+                 std::max(std::ceil(minSize.height()), logical(cap.height() * k)));
 }
 
 // The picture's size changed (a menu bar found and cropped): a frame the
@@ -1650,6 +1827,9 @@ void Target::syncMinimized(bool fromFrame)
 
 void Target::activeWindowChanged(EffectWindow *active)
 {
+    if (isMember(active)) {
+        m_lastActive = active->window();
+    }
     if (!m_frame) {
         return;
     }
@@ -1672,18 +1852,31 @@ void Target::forwardActivation()
         if (game->isMinimized()) {
             game->setMinimized(false);
         }
-        workspace()->activateWindow(game);
+        // back to the open dialog, if it had the keyboard
+        Window *last = m_lastActive;
+        workspace()->activateWindow(last && isMember(last) && !last->isMinimized() ? last : game);
+        raiseLargeDialogs(); // KWin raised the frame above them
     });
 }
 
-void Target::activateForInput()
+void Target::activateForInput(Window *clicked)
 {
+    const auto dialog = [this](Window *w) {
+        return w && w->effectWindow() && isDialog(w->effectWindow());
+    };
+    Window *active = workspace()->activeWindow();
     if (isGroupActive()) {
+        // from the game to a dialog and back, like a click on the real
+        // windows; menus leave the focus alone
+        if (clicked && clicked != active && (dialog(clicked) || (clicked == m_window->window() && dialog(active)))) {
+            workspace()->activateWindow(clicked);
+        }
         return;
     }
-    workspace()->activateWindow(m_window->window());
+    workspace()->activateWindow(dialog(clicked) ? clicked : m_window->window());
     if (Window *frame = m_frame ? m_frame->client() : nullptr) {
         workspace()->raiseWindow(frame);
+        raiseLargeDialogs();
     }
 }
 
@@ -1977,8 +2170,47 @@ QMatrix4x4 Target::globalToNative(const QPointF &at) const
     return m;
 }
 
+QMatrix4x4 Target::inputTransformation(Window *w, const QPointF &globalPos) const
+{
+    EffectWindow *e = w->effectWindow();
+    if (e && isDialog(e) && !dialogFits(e)) {
+        return w->inputTransformation(); // drawn where it really is
+    }
+    return w->inputTransformation() * globalToNative(globalPos);
+}
+
+Window *Target::dialogDecorationAt(const QPointF &globalPos) const
+{
+    const QPointF q = globalToNative(globalPos).map(globalPos);
+    const auto windows = captureWindows();
+    for (auto it = windows.crbegin(); it != windows.crend(); ++it) {
+        Window *w = (*it)->window();
+        if (!w->frameGeometry().contains(q) || !w->hitTest(q)) {
+            continue;
+        }
+        return *it != m_window && w->decoration() && !w->clientGeometry().contains(q) ? w : nullptr;
+    }
+    return nullptr;
+}
+
 Window *Target::inputWindowAt(const QPointF &globalPos, QMatrix4x4 *transformation) const
 {
+    if (m_mode == PresentMode::Fullscreen) {
+        // the overlay lies over the dialogs that KWin draws
+        const auto list = dialogs();
+        for (auto it = list.crbegin(); it != list.crend(); ++it) {
+            Window *w = (*it)->window();
+            if (!inImage(*it) && w->surface() && w->clientGeometry().contains(globalPos) && w->hitTest(globalPos)) {
+                if (transformation) {
+                    *transformation = inputTransformation(w, globalPos);
+                }
+                return w;
+            }
+        }
+    }
+    if (dialogDecorationAt(globalPos)) {
+        return nullptr; // not for the game below it
+    }
     const QMatrix4x4 toNative = globalToNative(globalPos);
     const QPointF q = toNative.map(globalPos);
     const auto windows = captureWindows();
@@ -2011,10 +2243,10 @@ bool Target::ownsImagePoint(const QPointF &globalPos) const
             if (w == image->window()) {
                 return true; // reached the frame before any foreign window
             }
-            if (isMember(w)) {
+            if (isMember(w) && (!w->effectWindow() || inImage(w->effectWindow()))) {
                 continue; // hidden, part of the image
             }
-        } else if (isMember(w)) {
+        } else if (isMember(w) && (!w->effectWindow() || inImage(w->effectWindow()))) {
             return true; // reached our group before any foreign window
         }
         if (w->isDeleted() || w->isMinimized() || !w->isOnCurrentDesktop() || w->isHidden() || !w->readyForPainting()) {
@@ -2230,17 +2462,32 @@ QString Target::statsText() const
         }
         lines << QStringLiteral("Profile: ") + profile;
     }
-    lines << model + QStringLiteral(" → ") + last;
+    // the model's own output, which the filter then resizes to the final size
+    const QSize in = m_layout.inputSize, out = m_layout.outSize;
+    const QSize scaled = in * (1 << stages);
+    if (!in.isEmpty() && !out.isEmpty() && scaled != out) {
+        last += QStringLiteral(" (%1%2)").arg(double(out.width()) / scaled.width(), 0, 'f', 2).arg(times);
+    } else if (stages > 0 && u.crt == kup::Crt::Off) {
+        last.clear(); // already the exact size: the filter changes nothing
+    }
+    lines << (last.isEmpty() ? model : model + QStringLiteral(" → ") + last);
     if (u.deband > 0) {
         static const char *levels[] = {"", "low", "medium", "high"};
         lines.last() += QStringLiteral(" · deband %1").arg(QLatin1String(levels[std::clamp(u.deband, 0, 3)]));
     }
-    const QSize in = m_layout.inputSize, out = m_layout.outSize;
     if (!in.isEmpty() && !out.isEmpty()) {
-        lines << QStringLiteral("%1%2%3 → %4%2%5 (%6%2) · %7")
-                     .arg(in.width()).arg(times).arg(in.height()).arg(out.width()).arg(out.height())
+        const auto sizeText = [&times](const QSize &size) {
+            return QStringLiteral("%1%2%3").arg(size.width()).arg(times).arg(size.height());
+        };
+        QStringList sizes{sizeText(in)};
+        if (stages > 0 && scaled != out) {
+            sizes << sizeText(scaled);
+        }
+        sizes << sizeText(out);
+        lines << QStringLiteral("%1 (%2%3) · %4")
+                     .arg(sizes.join(QStringLiteral(" → ")))
                      .arg(double(out.width()) / in.width(), 0, 'f', 2)
-                     .arg(modeName(m_mode));
+                     .arg(times, modeName(m_mode));
     }
     if (m_gpuTimerSupport == 0) {
         lines << QStringLiteral("CPU %1 ms per frame").arg(m_lastCpuMs, 0, 'f', 2);

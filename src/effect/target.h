@@ -81,6 +81,9 @@ public:
     // Group membership (same process, not deleted, has a surface).
     bool isMember(EffectWindow *w) const;
     bool isMember(Window *w) const;
+    // A separate window of the game (message box, settings...) that is shown
+    // as part of the image, see placeDialogs().
+    bool isDialog(EffectWindow *w) const;
 
     // ---- per frame
     // Recomputes geometry and the resolved mode. Cheap; call from prePaintScreen.
@@ -109,8 +112,15 @@ public:
     // window above).
     bool ownsImagePoint(const QPointF &globalPos) const;
     bool isGroupActive() const;
-    // A click on the image: focus the game (and raise its frame).
-    void activateForInput();
+    // A click on the image, on this window of the game (null: beside them):
+    // focus the game (and raise its frame).
+    void activateForInput(Window *clicked = nullptr);
+    // Global to surface coordinates of one of the game's windows.
+    QMatrix4x4 inputTransformation(Window *w, const QPointF &globalPos) const;
+    // The dialog in the image whose title bar or border is at the position.
+    Window *dialogDecorationAt(const QPointF &globalPos) const;
+    // Moves a dialog inside the image (native coordinates).
+    void moveDialog(Window *w, const QPointF &topLeft);
 
     // ---- framed mode
     bool isFrame(EffectWindow *w) const;
@@ -157,6 +167,14 @@ private:
     QSize frameClientSize(LogicalOutput *out) const;
     void refitFrame();
     QList<EffectWindow *> captureWindows() const;
+    // the game's dialogs that are on screen, bottom to top
+    QList<EffectWindow *> dialogs() const;
+    bool dialogFits(EffectWindow *w) const;
+    // drawn into the upscaled image, not by KWin
+    bool inImage(EffectWindow *w) const;
+    void placeDialogs();
+    void raiseLargeDialogs();
+    QPointF clampToContent(const RectF &geometry) const;
     void trackSurfaces(const QList<EffectWindow *> &windows);
     void surfaceDamaged(SurfaceInterface *surface, const Region &bufferRegion);
     void markFullDamage(const char *why = "other");
@@ -191,6 +209,16 @@ private:
 
     NeuralUpscalerEffect *m_effect;
     EffectWindow *m_window;
+    struct Dialog {
+        QPointF offset; // in the game's picture
+        QPointF content; // where the picture was then
+        bool placed = false;
+        int moves = 0; // since `window` started
+        QElapsedTimer window;
+    };
+    QHash<EffectWindow *, Dialog> m_dialogs;
+    QTimer m_dialogTimer;
+    QPointer<Window> m_lastActive; // the game's window that had the focus last
     pid_t m_pid = 0;
     TargetSettings m_settings;
     QHash<QString, QString> m_session;

@@ -15,6 +15,12 @@
 #include <window.h>
 #include <workspace.h>
 
+#include <KDecoration3/Decoration>
+
+#include <QCoreApplication>
+#include <QHoverEvent>
+#include <QMouseEvent>
+
 namespace KWin
 {
 
@@ -39,7 +45,7 @@ bool InputRouter::route(Target *target, const QPointF &pos, std::chrono::microse
     if (m_buttons != Qt::NoButton && m_grabWindow) {
         // implicit grab: keep sending to the pressed window, wherever the pointer is
         window = m_grabWindow;
-        transformation = window->inputTransformation() * target->globalToNative(pos);
+        transformation = target->inputTransformation(window, pos);
         if (seat->focusedPointerSurfaceTransformation() != transformation) {
             seat->setFocusedPointerSurfaceTransformation(transformation);
         }
@@ -78,6 +84,61 @@ bool InputRouter::route(Target *target, const QPointF &pos, std::chrono::microse
     return true;
 }
 
+// The title bar of a dialog that is part of the image. KWin's own handling
+// works at the pointer's real position, so its buttons get their events, and
+// the drag is done, from here.
+bool InputRouter::decorationPress(Target *target, PointerButtonEvent *event)
+{
+    Window *w = target->dialogDecorationAt(event->position);
+    if (!w) {
+        return false;
+    }
+    const QPointF q = target->globalToNative(event->position).map(event->position);
+    const QPointF local = q - w->frameGeometry().topLeft();
+    m_decoration = w;
+    m_dragOffset = local;
+    QHoverEvent hover(QEvent::HoverMove, local, local, local);
+    QCoreApplication::sendEvent(w->decoration(), &hover);
+    QMouseEvent press(QEvent::MouseButtonPress, local, event->position, event->button, event->buttons, event->modifiers);
+    press.setAccepted(false);
+    QCoreApplication::sendEvent(w->decoration(), &press);
+    m_decorationDrag = !press.isAccepted() && event->button == Qt::LeftButton;
+    return true;
+}
+
+void InputRouter::decorationMotion(const QPointF &pos)
+{
+    if (!m_owner || !m_decoration) {
+        return;
+    }
+    const QPointF q = m_owner->globalToNative(pos).map(pos);
+    if (m_decorationDrag) {
+        m_owner->moveDialog(m_decoration, q - m_dragOffset);
+    } else if (m_decoration->decoration()) {
+        const QPointF local = q - m_decoration->frameGeometry().topLeft();
+        QHoverEvent hover(QEvent::HoverMove, local, local, local);
+        QCoreApplication::sendEvent(m_decoration->decoration(), &hover);
+    }
+}
+
+void InputRouter::decorationRelease(PointerButtonEvent *event)
+{
+    const QPointer<Window> w = m_decoration;
+    m_decoration.clear();
+    m_decorationDrag = false;
+    if (!m_owner || !w || !w->decoration()) {
+        return;
+    }
+    const QPointF q = m_owner->globalToNative(event->position).map(event->position);
+    const QPointF local = q - w->frameGeometry().topLeft();
+    QMouseEvent release(QEvent::MouseButtonRelease, local, event->position, event->button, event->buttons, event->modifiers);
+    QCoreApplication::sendEvent(w->decoration(), &release);
+    if (w && w->decoration()) { // the button may have closed it
+        QHoverEvent leave(QEvent::HoverLeave, QPointF(), QPointF(), QPointF());
+        QCoreApplication::sendEvent(w->decoration(), &leave);
+    }
+}
+
 void InputRouter::release(const QPointF &pos)
 {
     if (!m_owner) {
@@ -85,6 +146,8 @@ void InputRouter::release(const QPointF &pos)
     }
     m_owner.clear();
     m_grabWindow.clear();
+    m_decoration.clear();
+    m_decorationDrag = false;
     SeatInterface *seat = waylandServer()->seat();
     // give the seat back to whatever KWin thinks has pointer focus
     Window *focus = input()->pointer()->focus();
@@ -113,6 +176,11 @@ bool InputRouter::pointerMotion(PointerMotionEvent *event)
     if (!target) {
         release(event->position);
         return false;
+    }
+    if (m_decoration) {
+        m_lastPos = event->position;
+        decorationMotion(event->position);
+        return true;
     }
     return route(target, event->position, event->timestamp);
 }
@@ -144,11 +212,23 @@ bool InputRouter::pointerButton(PointerButtonEvent *event)
         route(target, event->position, event->timestamp);
     }
     if (event->state == PointerButtonState::Pressed && m_buttons == Qt::NoButton) {
-        QMatrix4x4 unused;
-        m_grabWindow = target->inputWindowAt(event->position, &unused);
-        target->activateForInput();
+        if (Window *w = target->dialogDecorationAt(event->position)) {
+            target->activateForInput(w);
+            decorationPress(target, event);
+        } else {
+            QMatrix4x4 unused;
+            m_grabWindow = target->inputWindowAt(event->position, &unused);
+            target->activateForInput(m_grabWindow);
+        }
     }
     m_buttons = event->buttons;
+    if (m_decoration) {
+        if (m_buttons == Qt::NoButton) {
+            decorationRelease(event);
+            route(target, event->position, event->timestamp); // what is there now
+        }
+        return true;
+    }
 
     SeatInterface *seat = waylandServer()->seat();
     seat->setTimestamp(event->timestamp);

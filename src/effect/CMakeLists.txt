@@ -1,4 +1,5 @@
 find_package(KWin REQUIRED)
+find_package(KDecoration3 REQUIRED) # comes with KWin's development files
 find_package(KF6 6.0 REQUIRED COMPONENTS Config GlobalAccel CoreAddons)
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
@@ -39,6 +40,7 @@ target_compile_definitions(kwin_neural_upscaler PRIVATE KUP_DATADIR="${KUP_DATAD
 target_link_libraries(kwin_neural_upscaler PRIVATE
     kupcore
     KWin::kwin
+    KDecoration3::KDecoration
     KF6::ConfigCore
     KF6::GlobalAccel
     Qt6::DBus

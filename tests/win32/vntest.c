@@ -11,6 +11,13 @@
 //   --menu                  windowed modes: a Win32 menu bar above the picture
 //   options: --image file.bmp (24-bit, used as background), --log file (clicks),
 //            --steal (take the foreground on mouse hover)
+//            --dialog KIND (opened on right click and when the window is closed):
+//              box      a message box owned by the game
+//              free     a message box without an owner
+//              shaped   a borderless, shaped window with its own buttons
+//              small    a window with a title bar and a close button
+//              big      a window larger than the game
+//            --dialog-after MS (also opened by itself, once)
 //
 // Left clicks are logged as "x y" (client coordinates) and marked with a cross,
 // which is how input mapping is tested.
@@ -149,6 +156,71 @@ static void draw_scene(HDC dc)
     DeleteObject(red);
 }
 
+static char g_dialog[16]; // --dialog
+
+static LRESULT CALLBACK dialogproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+{
+    switch (msg) {
+    case WM_PAINT: {
+        PAINTSTRUCT ps;
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT r;
+        GetClientRect(hwnd, &r);
+        HBRUSH back = CreateSolidBrush(RGB(240, 220, 120));
+        FillRect(dc, &r, back);
+        DeleteObject(back);
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextA(dc, "Quit? (left: yes, right: no)", -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    case WM_LBUTTONDOWN:
+        if (g_log) {
+            fprintf(g_log, "dialog %d %d\n", (short)LOWORD(lp), (short)HIWORD(lp));
+            fflush(g_log);
+        }
+        return 0;
+    case WM_RBUTTONDOWN:
+        DestroyWindow(hwnd);
+        return 0;
+    }
+    return DefWindowProcA(hwnd, msg, wp, lp);
+}
+
+static void open_dialog(void)
+{
+    static int open;
+    if (!g_dialog[0] || open) {
+        return;
+    }
+    const int own = strcmp(g_dialog, "free") != 0;
+    if (!own || !strcmp(g_dialog, "box")) {
+        open = 1;
+        int res = MessageBoxA(own ? g_hwnd : NULL, "Quit the game?", "vntest dialog", MB_YESNO | MB_ICONWARNING);
+        open = 0;
+        if (g_log) {
+            fprintf(g_log, "answer %d\n", res);
+            fflush(g_log);
+        }
+        return;
+    }
+    WNDCLASSA wc = {0};
+    wc.lpfnWndProc = dialogproc;
+    wc.hInstance = GetModuleHandleA(NULL);
+    wc.hCursor = LoadCursor(NULL, IDC_ARROW);
+    wc.lpszClassName = "vntestdialog";
+    RegisterClassA(&wc);
+    const int big = !strcmp(g_dialog, "big");
+    const int framed = big || !strcmp(g_dialog, "small");
+    const int w = big ? 900 : 270, h = big ? 700 : 130;
+    HWND d = CreateWindowExA(0, "vntestdialog", "vntest dialog", framed ? WS_OVERLAPPEDWINDOW : WS_POPUP, 100, 100, w, h, g_hwnd, NULL,
+                             wc.hInstance, NULL);
+    if (!framed) {
+        SetWindowRgn(d, CreateRoundRectRgn(0, 0, w, h, 60, 60), FALSE);
+    }
+    ShowWindow(d, SW_SHOW);
+}
+
 static void present(void)
 {
     if (g_mode == 2 && g_back) {
@@ -204,7 +276,21 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         return 0;
     }
+    case WM_CLOSE:
+        if (g_dialog[0]) {
+            open_dialog();
+            return 0;
+        }
+        break;
+    case WM_RBUTTONDOWN:
+        open_dialog();
+        return 0;
     case WM_TIMER:
+        if (wp == 2) {
+            KillTimer(hwnd, 2);
+            open_dialog();
+            return 0;
+        }
         if (g_chars <= (int)strlen(g_text) + 20) {
             ++g_chars;
         } else {
@@ -331,6 +417,15 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
     g_steal = strstr(cmd, "--steal") != NULL;
     g_uncapped = strstr(cmd, "--uncapped") != NULL;
     const int withMenu = strstr(cmd, "--menu") != NULL;
+    p = strstr(cmd, "--dialog ");
+    if (p) {
+        sscanf(p + 9, "%15s", g_dialog);
+    }
+    int dialogAfter = 0;
+    p = strstr(cmd, "--dialog-after ");
+    if (p) {
+        sscanf(p + 15, "%d", &dialogAfter);
+    }
     p = strstr(cmd, "--log ");
     if (p) {
         sscanf(p + 6, "%259s", logpath);
@@ -395,6 +490,9 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
         return 1;
     }
     SetTimer(g_hwnd, 1, 120, NULL);
+    if (dialogAfter > 0) {
+        SetTimer(g_hwnd, 2, dialogAfter, NULL);
+    }
 
     MSG msg;
     if (g_uncapped) {

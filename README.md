@@ -435,6 +435,7 @@ mirai-tiny 1.4 ms, mirai-silly 6.6 ms.
 - The emulated-display-mode detector expects a standard mode size (320x200
   up to 1920x1200). For other sizes, set `Source=WxH`.
 - KWin's rounded window corners are applied to the captured window.
+- `surface` mode shows dialogs at their own size.
 - Adaptive sync (VRR): with the screen's policy on Automatic, KWin turns it
   on only while the active window is fullscreen. In `surface` mode the game
   is, so it works. In `fullscreen`, `windowed` and `framed` modes the game

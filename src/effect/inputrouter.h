@@ -41,10 +41,17 @@ public:
 private:
     bool route(Target *target, const QPointF &pos, std::chrono::microseconds time);
     void release(const QPointF &pos);
+    bool decorationPress(Target *target, PointerButtonEvent *event);
+    void decorationMotion(const QPointF &pos);
+    void decorationRelease(PointerButtonEvent *event);
 
     NeuralUpscalerEffect *m_effect;
     QPointer<Target> m_owner;
     QPointer<Window> m_grabWindow; // implicit grab while buttons are held
+    // title bar of a dialog inside the image, pressed: a button or a drag
+    QPointer<Window> m_decoration;
+    bool m_decorationDrag = false;
+    QPointF m_dragOffset; // pointer to the dialog's corner, native coordinates
     Qt::MouseButtons m_buttons;
     QPointF m_lastPos;
     QMatrix4x4 m_transformation;
