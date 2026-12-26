@@ -33,6 +33,7 @@ namespace KWin
 
 class EffectWindow;
 class Frame;
+class FrameImage;
 class GLFramebuffer;
 class GLTexture;
 class LogicalOutput;
@@ -202,7 +203,12 @@ private:
     void destroyFrame();
     void placeGameUnderFrame();
     void syncFrameActive();
+    void memberActiveChanged();
     void forwardActivation();
+    // Of the game and its frame, only one is listed in the taskbar and the
+    // task switcher.
+    void updateListed();
+    void keepGameHidden();
     void syncMinimized(bool fromFrame);
     QString saveIcon() const;
     GLuint currentOutput() const;
@@ -336,10 +342,18 @@ private:
     QElapsedTimer m_lastRefine;
 
     std::unique_ptr<Frame> m_frame;
+    std::unique_ptr<FrameImage> m_frameImage; // for window screenshots and thumbnails
+    void updateFrameImage();
+    void frameImageChanged();
     struct SavedState {
         bool valid = false;
         bool skipTaskbar = false, skipSwitcher = false, skipPager = false, keepBelow = false;
     } m_saved;
+    // since when, and how often, the game's hidden state was put back
+    QElapsedTimer m_hideTimer;
+    int m_hideCount = 0;
+    bool m_hidePending = false;
+    bool m_focusInside = false; // the game or its frame had the focus last
     QList<QMetaObject::Connection> m_frameConnections;
 
     QPointer<OverlayWindow> m_overlay;

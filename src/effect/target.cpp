@@ -4,6 +4,7 @@
 #include "target.h"
 
 #include "frame.h"
+#include "frameimage.h"
 #include "modelregistry.h"
 #include "overlaywindow.h"
 #include "changes.h"
@@ -605,6 +606,7 @@ void Target::updateLayout()
     m_layout = l;
     m_mode = l.mode;
     m_dst = l.dst;
+    updateFrameImage();
     m_dialogTimer.start();
     if (m_frame && l.valid && !oldInput.isEmpty() && l.inputSize != oldInput) {
         QMetaObject::invokeMethod(this, &Target::refitFrame, Qt::QueuedConnection);
@@ -1354,6 +1356,7 @@ void Target::update()
     stopGpuTimer();
     if (!m_outDirty.isEmpty()) {
         repaintOutput(m_outDirty); // shown in full on the next frame
+        frameImageChanged();
         m_outDirty = QRect();
     }
     m_lastCpuMs = timer.nsecsElapsed() / 1e6;
@@ -1420,6 +1423,9 @@ void Target::refine()
         budget -= rowCost * (rows + r2);
     }
     requestRepaint(); // shows the primary once done, or keeps refining
+    if (m_pending.isEmpty()) {
+        frameImageChanged();
+    }
 }
 
 GLuint Target::currentOutput() const
@@ -1529,13 +1535,18 @@ bool Target::paintWindow(const RenderTarget &renderTarget, const RenderViewport 
             return false;
         }
         if (w == fw) {
-            // title bar and black client area natively, the image on top
-            if (!effects->paintWindow(renderTarget, viewport, w, mask, deviceRegion, data)) {
-                return true;
-            }
             // While an animation (opening, minimizing, ...) transforms the
-            // frame, only the frame is shown: the image would not follow.
-            if (data.opacity() < 1.0 || data.xScale() != 1.0 || data.yScale() != 1.0 || !data.translation().isNull()) {
+            // frame, KWin draws the image as a part of it (m_frameImage).
+            const bool animated = data.opacity() < 1.0 || data.xScale() != 1.0 || data.yScale() != 1.0 || !data.translation().isNull();
+            // title bar and black client area natively, the image on top
+            if (m_frameImage) {
+                m_frameImage->setPainted(animated);
+            }
+            const bool ok = effects->paintWindow(renderTarget, viewport, w, mask, deviceRegion, data);
+            if (m_frameImage) {
+                m_frameImage->setPainted(true);
+            }
+            if (!ok || animated) {
                 return true;
             }
             paintTexture(renderTarget, viewport, deviceRegion, false);
@@ -1666,10 +1677,15 @@ void Target::updateFrame()
     };
     // The frame stands for the game in the taskbar and the task switcher.
     // Kept below, the hidden game cannot take clicks meant for other windows.
-    game->setSkipTaskbar(true);
-    game->setSkipSwitcher(true);
-    game->setSkipPager(true);
+    updateListed();
     game->setKeepBelow(true);
+    // Wine's X11 driver writes its own window state when the game gets the
+    // focus, which lists the game again.
+    m_hideCount = 0;
+    for (const auto signal : {&Window::skipTaskbarChanged, &Window::skipSwitcherChanged, &Window::skipPagerChanged}) {
+        m_frameConnections << connect(game, signal, this, &Target::keepGameHidden);
+    }
+    m_focusInside = isGroupActive();
 
     m_frame = std::make_unique<Frame>(m_window->caption(), client, QSize(std::ceil(minSize.width()), std::ceil(minSize.height())), center,
                                       saveIcon());
@@ -1704,6 +1720,7 @@ void Target::updateFrame()
         });
         m_frameConnections << connect(frame, &Window::frameGeometryChanged, this, [this]() {
             placeGameUnderFrame();
+            updateFrameImage();
             requestRepaint();
         });
         m_frameConnections << connect(frame, &Window::interactiveMoveResizeFinished, this, [this]() {
@@ -1737,9 +1754,101 @@ void Target::updateFrame()
         } else if (effects->activeWindow() == frameWindow()) {
             forwardActivation(); // KWin focused the new window before it was ours
         }
+        updateListed();
         syncFrameActive();
         updateLayout();
         markFullDamage("frame appeared");
+    });
+}
+
+// Window screenshots, screencasts and thumbnails of the frame show the image
+// through this item: they do not go through paintWindow().
+void Target::updateFrameImage()
+{
+    Window *frame = m_frame ? m_frame->client() : nullptr;
+    WindowItem *item = frame ? frame->windowItem() : nullptr;
+    if (!item || m_mode != PresentMode::Framed || !m_layout.valid) {
+        return;
+    }
+    if (!m_frameImage) {
+        m_frameImage = std::make_unique<FrameImage>(item->windowContainer(), [this](QSize *size) -> GLuint {
+            const GLuint tex = currentOutput();
+            if (tex) {
+                *size = tex == m_primary->outputTexture() ? m_primary->outputSize() : m_preview->outputSize();
+            }
+            return tex;
+        });
+    }
+    m_frameImage->setRect(m_dst.translated(-frame->pos()));
+}
+
+// Lets thumbnails and window screencasts of the frame follow the game.
+void Target::frameImageChanged()
+{
+    if (!m_frameImage) {
+        return;
+    }
+    // not from inside a frame being painted
+    QMetaObject::invokeMethod(this, [this]() {
+        if (Window *frame = m_frame ? m_frame->client() : nullptr) {
+            Q_EMIT frame->damaged(frame);
+        }
+    }, Qt::QueuedConnection);
+}
+
+// whether the flags are not what updateListed() sets
+static bool listedWrong(const Window *game, bool inSwitcher)
+{
+    return !game->skipTaskbar() || !game->skipPager() || game->skipSwitcher() == inSwitcher;
+}
+
+void Target::updateListed()
+{
+    if (!m_saved.valid || m_window->isDeleted()) {
+        return;
+    }
+    Window *game = m_window->window();
+    game->setSkipTaskbar(true);
+    game->setSkipPager(true);
+    // The task switcher starts at the active window. If that is not listed,
+    // the first Alt+Tab goes to the first entry, the game's own frame. So
+    // while the game has the focus, it is listed in place of the frame (and
+    // one of its dialogs in place of both).
+    Window *active = workspace()->activeWindow();
+    game->setSkipSwitcher(active != game);
+    if (Window *frame = m_frame ? m_frame->client() : nullptr) {
+        frame->setSkipSwitcher(active == game || (isMember(active) && !active->skipSwitcher()));
+    }
+}
+
+void Target::keepGameHidden()
+{
+    if (m_hidePending) {
+        return;
+    }
+    m_hidePending = true;
+    // not while KWin is still applying the program's request
+    QTimer::singleShot(0, this, [this]() {
+        m_hidePending = false;
+        if (!m_frame || !m_saved.valid || m_window->isDeleted()) {
+            return;
+        }
+        const Window *game = m_window->window();
+        if (!listedWrong(game, workspace()->activeWindow() == game)) {
+            return;
+        }
+        // a program that insists would otherwise keep KWin busy forever
+        if (!m_hideTimer.isValid() || m_hideTimer.elapsed() > 1000) {
+            m_hideTimer.start();
+            m_hideCount = 0;
+        }
+        if (++m_hideCount > 20) {
+            if (m_hideCount == 21) {
+                kuplog::warning("the game keeps listing itself in the taskbar");
+            }
+            return;
+        }
+        updateListed();
     });
 }
 
@@ -1749,6 +1858,10 @@ void Target::destroyFrame()
         disconnect(c);
     }
     m_frameConnections.clear();
+    if (m_frameImage) {
+        effects->makeOpenGLContextCurrent();
+        m_frameImage.reset();
+    }
     if (m_frame) {
         m_frame.reset();
         effects->addRepaintFull();
@@ -1804,7 +1917,22 @@ void Target::syncFrameActive()
     }
     // The game has the focus, but the frame is what the user sees: give it
     // the active look (only the look, KWin's focus stays with the game).
+    if (isGroupActive()) {
+        connect(workspace()->activeWindow(), &Window::activeChanged, this, &Target::memberActiveChanged, Qt::UniqueConnection);
+    }
     frame->setActive(isGroupActive() || effects->activeWindow() == frameWindow());
+}
+
+void Target::memberActiveChanged()
+{
+    // The game or a dialog lost the focus. The frame has to lose its active
+    // look before the next window gets it: the taskbar would otherwise go on
+    // showing it as active.
+    Window *frame = m_frame ? m_frame->client() : nullptr;
+    if (frame && !m_window->isDeleted() && !m_window->window()->isActive() && !(m_lastActive && m_lastActive->isActive())
+        && workspace()->activeWindow() != frame) {
+        frame->setActive(false);
+    }
 }
 
 void Target::syncMinimized(bool fromFrame)
@@ -1835,6 +1963,21 @@ void Target::activeWindowChanged(EffectWindow *active)
     }
     if (active && active == frameWindow()) {
         forwardActivation();
+        m_focusInside = true;
+    } else if (isMember(active)) {
+        // The game was chosen directly, not through its frame (it asked for
+        // the focus, or KWin gave it back): what the user sees is the frame.
+        Window *frame = m_frame->client();
+        if (!m_focusInside && frame) {
+            workspace()->raiseWindow(frame);
+            raiseLargeDialogs();
+        }
+        m_focusInside = true;
+    } else if (active) {
+        m_focusInside = false;
+    }
+    if (active) {
+        updateListed();
     }
     syncFrameActive();
 }
@@ -1873,8 +2016,16 @@ void Target::activateForInput(Window *clicked)
         }
         return;
     }
-    workspace()->activateWindow(dialog(clicked) ? clicked : m_window->window());
-    if (Window *frame = m_frame ? m_frame->client() : nullptr) {
+    Window *target = dialog(clicked) ? clicked : m_window->window();
+    Window *frame = m_frame ? m_frame->client() : nullptr;
+    if (frame) {
+        // The task switcher orders windows by their last focus and lists the
+        // frame, not the game: let the frame have it for a moment.
+        m_lastActive = target;
+        workspace()->activateWindow(frame);
+    }
+    workspace()->activateWindow(target);
+    if (frame) {
         workspace()->raiseWindow(frame);
         raiseLargeDialogs();
     }

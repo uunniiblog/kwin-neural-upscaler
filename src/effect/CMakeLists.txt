@@ -24,6 +24,7 @@ target_sources(kwin_neural_upscaler PRIVATE
     inputrouter.cpp
     overlaywindow.cpp
     frame.cpp
+    frameimage.cpp
     modelregistry.cpp
     log.cpp
     screenshot.cpp

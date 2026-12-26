@@ -181,6 +181,7 @@ private:
     QComboBox *m_shotFormat = nullptr;
     QSpinBox *m_shotQuality = nullptr;
     QCheckBox *m_shotOriginal = nullptr;
+    QCheckBox *m_shotClipboard = nullptr;
     // shortcuts
     struct ShortcutRow {
         KKeySequenceWidget *widget;

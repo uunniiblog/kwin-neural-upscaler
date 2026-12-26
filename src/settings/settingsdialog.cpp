@@ -448,6 +448,7 @@ QHash<QString, QString> builtinDefaults()
         {QStringLiteral("ScreenshotFormat"), QStringLiteral("png")},
         {QStringLiteral("ScreenshotQuality"), QStringLiteral("95")},
         {QStringLiteral("ScreenshotOriginal"), QStringLiteral("false")},
+        {QStringLiteral("ScreenshotClipboard"), QStringLiteral("false")},
         {QStringLiteral("Debug"), QStringLiteral("false")},
         {QStringLiteral("DebugLogFile"), QString()},
         {QStringLiteral("CycleModels"), QStringLiteral("cunny-8x32,cunny-4x16,cunny-fast,nene2x-silly,none")},
@@ -1159,6 +1160,11 @@ QWidget *SettingsDialog::createScreenshotPage()
     m_shotOriginal->setToolTip(QStringLiteral("Saves the picture before upscaling, at the game's own resolution, next to the "
                                               "screenshot with \" (original)\" added to its name."));
     fileForm->addRow(QString(), m_shotOriginal);
+    m_shotClipboard = new QCheckBox(QStringLiteral("Also copy the picture to the clipboard"), file);
+    m_shotClipboard->setToolTip(QStringLiteral("Copies the upscaled picture, ready to paste into another program. "
+                                               "It is copied as PNG, whatever the file format. A notification with the "
+                                               "picture stays in the notification history."));
+    fileForm->addRow(QString(), m_shotClipboard);
     fileForm->addRow(QString(),
                      hintLabel(QStringLiteral("Screenshots contain only the upscaled game, at the size it is shown on screen. Take one "
                                               "with the \"Screenshot of the Upscaled Image\" shortcut, from the Windows page, or "
@@ -1172,6 +1178,7 @@ QWidget *SettingsDialog::createScreenshotPage()
     connect(m_shotFormat, &QComboBox::currentIndexChanged, this, &SettingsDialog::updateState);
     connect(m_shotQuality, &QSpinBox::valueChanged, this, &SettingsDialog::updateState);
     connect(m_shotOriginal, &QCheckBox::toggled, this, &SettingsDialog::updateState);
+    connect(m_shotClipboard, &QCheckBox::toggled, this, &SettingsDialog::updateState);
     return page;
 }
 
@@ -1818,6 +1825,7 @@ void SettingsDialog::loadValues(const QHash<QString, QString> &v)
     selectData(m_shotFormat, v.value(QStringLiteral("ScreenshotFormat")));
     m_shotQuality->setValue(v.value(QStringLiteral("ScreenshotQuality")).toInt());
     m_shotOriginal->setChecked(isTrue(v.value(QStringLiteral("ScreenshotOriginal"))));
+    m_shotClipboard->setChecked(isTrue(v.value(QStringLiteral("ScreenshotClipboard"))));
     m_debug->setChecked(isTrue(v.value(QStringLiteral("Debug"))));
     const QStringList cycleModes = v.value(QStringLiteral("CycleModes")).split(QLatin1Char(','), Qt::SkipEmptyParts);
     for (auto it = m_cycleModes.begin(); it != m_cycleModes.end(); ++it) {
@@ -1877,6 +1885,7 @@ QHash<QString, QString> SettingsDialog::shownValues() const
     v[QStringLiteral("ScreenshotFormat")] = m_shotFormat->currentData().toString();
     v[QStringLiteral("ScreenshotQuality")] = QString::number(m_shotQuality->value());
     v[QStringLiteral("ScreenshotOriginal")] = boolText(m_shotOriginal->isChecked());
+    v[QStringLiteral("ScreenshotClipboard")] = boolText(m_shotClipboard->isChecked());
     v[QStringLiteral("Debug")] = boolText(m_debug->isChecked());
     QStringList cycleModes;
     for (const Choice &c : modes()) {

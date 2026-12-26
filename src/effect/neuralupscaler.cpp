@@ -28,6 +28,7 @@
 #include <QDBusConnectionInterface>
 #include <QDateTime>
 #include <QBuffer>
+#include <QClipboard>
 #include <QCoreApplication>
 #include <QPixmap>
 #include <QDir>
@@ -36,8 +37,10 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QMimeData>
 #include <QPointer>
 #include <QThreadPool>
+#include <QUrl>
 
 #include <dlfcn.h>
 #include <utility>
@@ -386,6 +389,7 @@ void NeuralUpscalerEffect::loadConfig()
     }
     m_extras.screenshotQuality = std::clamp(g.readEntry("ScreenshotQuality", 95), 1, 100);
     m_extras.screenshotOriginal = g.readEntry("ScreenshotOriginal", false);
+    m_extras.screenshotClipboard = g.readEntry("ScreenshotClipboard", false);
     m_extras.stats = g.readEntry("Stats", false);
     updateUsageTimer();
     m_extras.debugLogFile = g.readEntry("DebugLogFile", QString());
@@ -600,6 +604,7 @@ void NeuralUpscalerEffect::saveDefaults()
     g.writeEntry("ScreenshotFormat", m_extras.screenshotFormat);
     g.writeEntry("ScreenshotQuality", m_extras.screenshotQuality);
     g.writeEntry("ScreenshotOriginal", m_extras.screenshotOriginal);
+    g.writeEntry("ScreenshotClipboard", m_extras.screenshotClipboard);
     g.writeEntry("Stats", m_extras.stats);
     g.writeEntry("Debug", m_extras.debug);
     g.writeEntry("CycleModels", m_extras.cycleModels.isEmpty() ? QStringList{QStringLiteral("all")} : m_extras.cycleModels);
@@ -996,6 +1001,23 @@ void NeuralUpscalerEffect::osd(const QString &text)
     m_osdTimer.start(); // one timer, so an old message cannot hide a newer one
 }
 
+void NeuralUpscalerEffect::notifySaved(const QString &title, const QString &path)
+{
+    const QVariantMap hints{
+        // Plasma's history keeps only notifications of programs it knows
+        {QStringLiteral("desktop-entry"), QStringLiteral("kwin-neural-upscaler-settings")},
+        // shown as a preview, with a menu to open the file or its folder
+        {QStringLiteral("x-kde-urls"), QStringList{QUrl::fromLocalFile(path).toString(QUrl::FullyEncoded)}},
+    };
+    QDBusMessage msg = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("/org/freedesktop/Notifications"),
+                                                      QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+    // the text may contain markup, and file names come from window titles
+    msg << QStringLiteral("KWin Neural Upscaler") << 0u << QStringLiteral("zoom-in") << title << QFileInfo(path).fileName().toHtmlEscaped()
+        << QStringList() << hints << -1;
+    // never wait for the answer: the notification server may be waiting for KWin
+    QDBusConnection::sessionBus().asyncCall(msg);
+}
+
 bool NeuralUpscalerEffect::Toggle()
 {
     EffectWindow *w = effects->activeWindow();
@@ -1062,7 +1084,7 @@ static bool toBool(const QString &v)
 static bool isExtraKey(const QString &k)
 {
     static const QStringList keys{QStringLiteral("ScreenshotDir"), QStringLiteral("ScreenshotName"), QStringLiteral("ScreenshotFormat"),
-                                  QStringLiteral("ScreenshotQuality"), QStringLiteral("ScreenshotOriginal"), QStringLiteral("Debug"),
+                                  QStringLiteral("ScreenshotQuality"), QStringLiteral("ScreenshotOriginal"), QStringLiteral("ScreenshotClipboard"), QStringLiteral("Debug"),
                                   QStringLiteral("DebugLogFile"), QStringLiteral("CycleModels"), QStringLiteral("CycleModes"),
                                   QStringLiteral("Stats")};
     return keys.contains(k);
@@ -1104,6 +1126,7 @@ QString NeuralUpscalerEffect::Options()
     o[QStringLiteral("ScreenshotFormats")] = kupshot::formats().join(QLatin1Char(',')); // read-only
     o[QStringLiteral("ScreenshotQuality")] = QString::number(m_extras.screenshotQuality);
     o[QStringLiteral("ScreenshotOriginal")] = b(m_extras.screenshotOriginal);
+    o[QStringLiteral("ScreenshotClipboard")] = b(m_extras.screenshotClipboard);
     o[QStringLiteral("Debug")] = b(m_extras.debug);
     o[QStringLiteral("DebugLogFile")] = m_extras.debugLogFile;
     o[QStringLiteral("CycleModels")] = m_extras.cycleModels.isEmpty() ? QStringLiteral("all") : m_extras.cycleModels.join(QLatin1Char(','));
@@ -1122,7 +1145,7 @@ QString NeuralUpscalerEffect::checkOption(const QString &k, const QString &v) co
         const int q = v.toInt(&ok);
         return ok && q >= 1 && q <= 100 ? QString() : bad;
     }
-    if (k == QLatin1String("ScreenshotOriginal") || k == QLatin1String("Debug") || k == QLatin1String("Stats")) {
+    if (k == QLatin1String("ScreenshotOriginal") || k == QLatin1String("ScreenshotClipboard") || k == QLatin1String("Debug") || k == QLatin1String("Stats")) {
         return isBool(v) ? QString() : bad;
     }
     if (k == QLatin1String("CycleModes")) {
@@ -1179,6 +1202,8 @@ void NeuralUpscalerEffect::applyExtra(const QString &k, const QString &v)
         m_extras.screenshotQuality = v.toInt();
     } else if (k == QLatin1String("ScreenshotOriginal")) {
         m_extras.screenshotOriginal = toBool(v);
+    } else if (k == QLatin1String("ScreenshotClipboard")) {
+        m_extras.screenshotClipboard = toBool(v);
     } else if (k == QLatin1String("Debug")) {
         m_extras.debug = toBool(v);
         g_kupDebug = m_extras.debug;
@@ -1454,9 +1479,10 @@ QString NeuralUpscalerEffect::Screenshot(const QString &window)
     }
     const QString format = m_extras.screenshotFormat;
     const int quality = m_extras.screenshotQuality;
+    const bool copy = m_extras.screenshotClipboard;
     QPointer<NeuralUpscalerEffect> self(this);
     // Encoding a 4K PNG takes a while: not on KWin's thread.
-    QThreadPool::globalInstance()->start([self, path, format, quality, upscaled = std::move(upscaled), original = std::move(original)]() {
+    QThreadPool::globalInstance()->start([self, path, format, quality, copy, upscaled = std::move(upscaled), original = std::move(original)]() {
         QString err;
         bool ok = kupshot::save(upscaled, path, format, quality, &err);
         if (!ok) {
@@ -1464,15 +1490,33 @@ QString NeuralUpscalerEffect::Screenshot(const QString &window)
         } else if (!original.isNull()) {
             ok = kupshot::save(original, kupshot::originalPath(path), format, quality, &err);
         }
+        // Always PNG: what every program can paste.
+        QByteArray png;
+        if (ok && copy) {
+            QFile file(path);
+            if (format == QLatin1String("png") && file.open(QIODevice::ReadOnly)) {
+                png = file.readAll();
+            } else {
+                QBuffer buffer(&png);
+                buffer.open(QIODevice::WriteOnly);
+                upscaled.save(&buffer, "PNG");
+            }
+        }
         QMetaObject::invokeMethod(
             qApp,
-            [self, path, ok, err]() {
+            [self, path, ok, err, png]() {
                 if (!self) {
                     return;
                 }
+                if (!png.isEmpty()) {
+                    auto *data = new QMimeData;
+                    data->setData(QStringLiteral("image/png"), png);
+                    QGuiApplication::clipboard()->setMimeData(data);
+                    self->notifySaved(QStringLiteral("Screenshot saved and copied"), path);
+                }
                 if (ok) {
                     kuplog::info("screenshot saved: %s", qPrintable(path));
-                    self->osd(QStringLiteral("Screenshot saved: %1").arg(QFileInfo(path).fileName()));
+                    self->osd((png.isEmpty() ? QStringLiteral("Screenshot saved: %1") : QStringLiteral("Screenshot saved and copied: %1")).arg(QFileInfo(path).fileName()));
                 } else {
                     kuplog::warning("screenshot %s: %s", qPrintable(path), qPrintable(err));
                     self->osd(QStringLiteral("Screenshot failed: %1").arg(err));

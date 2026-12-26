@@ -237,6 +237,8 @@ ScreenshotName={title} {date} {time}
 ScreenshotFormat=png
 ScreenshotQuality=95
 ScreenshotOriginal=false
+# also copy the upscaled picture to the clipboard (as PNG), with a notification
+ScreenshotClipboard=false
 # what Meta+Shift+I / Meta+Shift+M go through ("all" models = every installed one)
 CycleModes=auto,framed
 CycleModels=cunny-8x32,cunny-4x16,cunny-fast,nene2x-silly,none
@@ -428,10 +430,8 @@ mirai-tiny 1.4 ms, mirai-silly 6.6 ms.
 - Fullscreen and windowed modes draw the game where KWin doesn't think it
   is. Screenshots of the whole screen show the upscaled image, but
   window-only screenshots and screencasts of the game window show the
-  original. In framed mode, window screenshots of the frame and the
-  Overview and task switcher thumbnails show it black.
-- Framed mode: while an animation transforms the frame (opening,
-  minimizing), only the black frame is drawn.
+  original. In framed mode, window screenshots of the frame show the
+  upscaled image.
 - The emulated-display-mode detector expects a standard mode size (320x200
   up to 1920x1200). For other sizes, set `Source=WxH`.
 - KWin's rounded window corners are applied to the captured window.

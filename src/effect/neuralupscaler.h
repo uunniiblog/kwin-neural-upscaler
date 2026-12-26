@@ -94,6 +94,8 @@ public:
     Target *targetForInput(const QPointF &pos, Qt::KeyboardModifiers modifiers) const;
     Target *windowedTargetAt(const QPointF &pos) const;
     void osd(const QString &text);
+    // A desktop notification about a saved picture; stays in the history.
+    void notifySaved(const QString &title, const QString &path);
 
 Q_SIGNALS:
     // A setting changed (shortcut, kupscale, settings window): re-read Options().
@@ -260,6 +262,7 @@ private:
         QString screenshotFormat = QStringLiteral("png");
         int screenshotQuality = 95;
         bool screenshotOriginal = false; // also save the game's own image
+        bool screenshotClipboard = false; // also copy the upscaled image
         bool debug = false;
         bool stats = false; // on-screen stats over the images
         // What the cycle shortcuts go through; empty models = all
