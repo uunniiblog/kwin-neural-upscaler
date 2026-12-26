@@ -1688,7 +1688,7 @@ void Target::updateFrame()
     m_focusInside = isGroupActive();
 
     m_frame = std::make_unique<Frame>(m_window->caption(), client, QSize(std::ceil(minSize.width()), std::ceil(minSize.height())), center,
-                                      saveIcon());
+                                      saveIcon(), m_pid);
     connect(m_frame.get(), &Frame::closeRequested, this, [this]() {
         if (!m_window->isDeleted()) {
             m_window->window()->closeWindow();

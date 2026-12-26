@@ -25,7 +25,7 @@ class Frame : public QObject
 public:
     // clientSize, minSize: logical pixels; center: where the client area
     // should be centered once the window appears (global logical position)
-    Frame(const QString &title, const QSize &clientSize, const QSize &minSize, const QPointF &center, const QString &iconPath);
+    Frame(const QString &title, const QSize &clientSize, const QSize &minSize, const QPointF &center, const QString &iconPath, pid_t gamePid);
     ~Frame() override;
 
     // The toplevel, once it has appeared.
@@ -55,6 +55,7 @@ private:
     QPointF m_center;
     QString m_title;
     QSize m_minSize;
+    pid_t m_gamePid;
     QByteArray m_output;
     bool m_failed = false;
 };

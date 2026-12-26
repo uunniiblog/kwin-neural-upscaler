@@ -7,10 +7,13 @@
 #include <effect/effecthandler.h>
 #include <effect/effectwindow.h>
 #include <main.h>
+#include <wayland/plasmawindowmanagement.h>
+#include <wayland_server.h>
 #include <window.h>
 #include <workspace.h>
 
 #include <QFileInfo>
+#include <QPointer>
 
 #include <algorithm>
 
@@ -31,10 +34,11 @@ static QString sizeArg(const QSize &s)
     return QStringLiteral("%1x%2").arg(s.width()).arg(s.height());
 }
 
-Frame::Frame(const QString &title, const QSize &clientSize, const QSize &minSize, const QPointF &center, const QString &iconPath)
+Frame::Frame(const QString &title, const QSize &clientSize, const QSize &minSize, const QPointF &center, const QString &iconPath, pid_t gamePid)
     : m_center(center)
     , m_title(title)
     , m_minSize(minSize)
+    , m_gamePid(gamePid)
 {
     QProcessEnvironment env = kwinApp()->processStartupEnvironment();
     env.insert(QStringLiteral("QT_QPA_PLATFORM"), QStringLiteral("wayland"));
@@ -65,6 +69,25 @@ Frame::Frame(const QString &title, const QSize &clientSize, const QSize &minSize
             Q_EMIT failedChanged();
         }
     });
+
+    // Tell the taskbar this is the game's process: it finds the sound a window
+    // plays (speaker icon, mute) by process. It looks only when it first hears
+    // of the window, so windowAdded() is too late: KWin announces the window
+    // right after creating it.
+    const auto useGamePid = [this](Window *w) {
+        PlasmaWindowInterface *task = w->windowManagementInterface();
+        if (task && m_gamePid > 0 && m_process.processId() > 0 && w->pid() == m_process.processId()) {
+            task->setPid(m_gamePid);
+        }
+    };
+    connect(waylandServer(), &WaylandServer::windowCreated, this, [this, useGamePid](Window *w) {
+        QMetaObject::invokeMethod(this, [useGamePid, w = QPointer<Window>(w)]() {
+            if (w) {
+                useGamePid(w);
+            }
+        }, Qt::QueuedConnection);
+    });
+    connect(workspace(), &Workspace::windowAdded, this, useGamePid);
 
     QStringList args{QStringLiteral("--title"), title, QStringLiteral("--size"), sizeArg(clientSize), QStringLiteral("--min"), sizeArg(minSize)};
     if (!iconPath.isEmpty()) {
