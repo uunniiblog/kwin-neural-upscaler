@@ -209,6 +209,12 @@ private:
     // task switcher.
     void updateListed();
     void keepGameHidden();
+    // Old programs (Delphi, Visual Basic and the like) own their main window
+    // through an invisible one, which is what the taskbar lists.
+    bool isInvisibleHelper(const Window *w) const;
+    bool helpersListedWrong() const;
+    void updateHelpers();
+    void restoreHelpers();
     void syncMinimized(bool fromFrame);
     QString saveIcon() const;
     GLuint currentOutput() const;
@@ -349,6 +355,13 @@ private:
         bool valid = false;
         bool skipTaskbar = false, skipSwitcher = false, skipPager = false, keepBelow = false;
     } m_saved;
+    struct Helper {
+        QPointer<Window> window;
+        SavedState saved;
+        QList<QMetaObject::Connection> connections;
+    };
+    QList<Helper> m_helpers; // the invisible windows hidden along with the game
+    static void restoreHelper(const Helper &h);
     // since when, and how often, the game's hidden state was put back
     QElapsedTimer m_hideTimer;
     int m_hideCount = 0;

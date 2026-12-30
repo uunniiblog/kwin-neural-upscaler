@@ -1685,6 +1685,8 @@ void Target::updateFrame()
     for (const auto signal : {&Window::skipTaskbarChanged, &Window::skipSwitcherChanged, &Window::skipPagerChanged}) {
         m_frameConnections << connect(game, signal, this, &Target::keepGameHidden);
     }
+    // helper windows that are added later
+    m_frameConnections << connect(workspace(), &Workspace::windowAdded, this, &Target::keepGameHidden);
     m_focusInside = isGroupActive();
 
     m_frame = std::make_unique<Frame>(m_window->caption(), client, QSize(std::ceil(minSize.width()), std::ceil(minSize.height())), center,
@@ -1819,6 +1821,84 @@ void Target::updateListed()
     if (Window *frame = m_frame ? m_frame->client() : nullptr) {
         frame->setSkipSwitcher(active == game || (isMember(active) && !active->skipSwitcher()));
     }
+    updateHelpers();
+}
+
+bool Target::isInvisibleHelper(const Window *w) const
+{
+    if (w == m_window->window() || !isMember(const_cast<Window *>(w)) || !w->isClient() || w->isUnmanaged() || w->isPopupWindow()) {
+        return false;
+    }
+    // Only what nobody can see: a real second window keeps its entry.
+    const QSizeF size = w->clientGeometry().size();
+    return size.width() < 16 && size.height() < 16;
+}
+
+bool Target::helpersListedWrong() const
+{
+    for (const Helper &h : m_helpers) {
+        if (h.window && !h.window->isDeleted() && !isInvisibleHelper(h.window)) {
+            return true; // it became a real window
+        }
+    }
+    const auto windows = workspace()->windows();
+    return std::any_of(windows.begin(), windows.end(), [this](const Window *w) {
+        return isInvisibleHelper(w) && listedWrong(w, false);
+    });
+}
+
+void Target::updateHelpers()
+{
+    for (qsizetype i = m_helpers.size() - 1; i >= 0; --i) {
+        const Window *w = m_helpers[i].window;
+        if (!w || w->isDeleted() || !isInvisibleHelper(w)) {
+            restoreHelper(m_helpers.takeAt(i));
+        }
+    }
+    const auto windows = workspace()->windows();
+    for (Window *w : windows) {
+        if (!isInvisibleHelper(w) || !listedWrong(w, false)) {
+            continue;
+        }
+        const bool known = std::any_of(m_helpers.cbegin(), m_helpers.cend(), [w](const Helper &h) {
+            return h.window == w;
+        });
+        if (!known) {
+            Helper h;
+            h.window = w;
+            h.saved.skipTaskbar = w->skipTaskbar();
+            h.saved.skipSwitcher = w->skipSwitcher();
+            h.saved.skipPager = w->skipPager();
+            for (const auto signal : {&Window::skipTaskbarChanged, &Window::skipSwitcherChanged, &Window::skipPagerChanged}) {
+                h.connections << connect(w, signal, this, &Target::keepGameHidden);
+            }
+            h.connections << connect(w, &Window::frameGeometryChanged, this, &Target::keepGameHidden);
+            m_helpers.append(h);
+        }
+        w->setSkipTaskbar(true);
+        w->setSkipSwitcher(true);
+        w->setSkipPager(true);
+    }
+}
+
+void Target::restoreHelper(const Helper &h)
+{
+    for (const auto &c : h.connections) {
+        disconnect(c);
+    }
+    if (h.window && !h.window->isDeleted()) {
+        h.window->setSkipTaskbar(h.saved.skipTaskbar);
+        h.window->setSkipSwitcher(h.saved.skipSwitcher);
+        h.window->setSkipPager(h.saved.skipPager);
+    }
+}
+
+void Target::restoreHelpers()
+{
+    const QList<Helper> helpers = std::exchange(m_helpers, {});
+    for (const Helper &h : helpers) {
+        restoreHelper(h);
+    }
 }
 
 void Target::keepGameHidden()
@@ -1834,7 +1914,7 @@ void Target::keepGameHidden()
             return;
         }
         const Window *game = m_window->window();
-        if (!listedWrong(game, workspace()->activeWindow() == game)) {
+        if (!listedWrong(game, workspace()->activeWindow() == game) && !helpersListedWrong()) {
             return;
         }
         // a program that insists would otherwise keep KWin busy forever
@@ -1866,6 +1946,7 @@ void Target::destroyFrame()
         m_frame.reset();
         effects->addRepaintFull();
     }
+    restoreHelpers();
     if (m_saved.valid && !m_window->isDeleted()) {
         Window *game = m_window->window();
         game->setKeepBelow(m_saved.keepBelow);

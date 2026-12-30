@@ -9,6 +9,8 @@
 //   vntest.exe ddraw        DirectDraw exclusive fullscreen, SetDisplayMode(640x480x32), flipping
 //   vntest.exe ddraw-win    DirectDraw windowed (clipper + Blt to the primary surface)
 //   --menu                  windowed modes: a Win32 menu bar above the picture
+//   --owner                 windowed modes: owned by an invisible 1x1 window, which is
+//                           the one listed in the taskbar (Delphi, Visual Basic)
 //   options: --image file.bmp (24-bit, used as background), --log file (clicks),
 //            --steal (take the foreground on mouse hover)
 //            --dialog KIND (opened on right click and when the window is closed):
@@ -481,9 +483,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
             AppendMenuA(menu, MF_STRING, 105, "&Help");
         }
         AdjustWindowRect(&r, WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME & ~WS_MAXIMIZEBOX, menu != NULL);
+        HWND owner = NULL;
+        if (strstr(cmd, "--owner")) {
+            owner = CreateWindowExA(WS_EX_APPWINDOW, "static", "vntest owner", WS_POPUP | WS_VISIBLE | WS_SYSMENU | WS_MINIMIZEBOX, 300, 300,
+                                    1, 1, NULL, NULL, inst, NULL);
+        }
         g_hwnd = CreateWindowA("vntest", g_mode == 3 ? "vntest ddraw-win" : "vntest gdi",
                                (WS_OVERLAPPEDWINDOW & ~WS_THICKFRAME & ~WS_MAXIMIZEBOX) | WS_VISIBLE, CW_USEDEFAULT,
-                               CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, NULL, menu, inst, NULL);
+                               CW_USEDEFAULT, r.right - r.left, r.bottom - r.top, owner, menu, inst, NULL);
     }
     if (g_mode >= 2 && !init_ddraw()) {
         MessageBoxA(g_hwnd, "DirectDraw initialisation failed", "vntest", MB_OK);
