@@ -245,6 +245,10 @@ bool Target::inImage(EffectWindow *w) const
     if (w == m_window) {
         return true;
     }
+    // Neither captured nor drawn by KWin: its pixel would show as a dot.
+    if (isInvisibleHelper(w->window())) {
+        return true;
+    }
     // a dialog larger than the game would be cut off: KWin draws it
     return isMember(w) && w->frameGeometry().intersects(m_layout.capture) && (!isDialog(w) || dialogFits(w));
 }
@@ -677,7 +681,7 @@ QList<EffectWindow *> Target::captureWindows() const
     const auto stack = effects->stackingOrder();
     for (EffectWindow *w : stack) {
         if (w == m_window || w->isMinimized() || !w->isOnCurrentDesktop() || w->isHidden() || !inImage(w) || !w->window()->surface()
-            || !w->window()->readyForPainting()) {
+            || !w->window()->readyForPainting() || isInvisibleHelper(w->window())) {
             continue;
         }
         above.append(w);
@@ -2471,6 +2475,9 @@ bool Target::ownsImagePoint(const QPointF &globalPos) const
     const auto &stack = workspace()->stackingOrder();
     for (auto it = stack.crbegin(); it != stack.crend(); ++it) {
         Window *w = *it;
+        if (isInvisibleHelper(w)) {
+            continue; // not drawn, says nothing about what is on top here
+        }
         if (m_mode == PresentMode::Framed) {
             if (w == image->window()) {
                 return true; // reached the frame before any foreign window
